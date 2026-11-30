@@ -1,6 +1,6 @@
 # OpenTelemetry Example using OtelService
 
-This example demonstrates end-to-end OpenTelemetry trace propagation using the built-in `otel` capability (from the [composable-otel](../../crates/opentelemetry) sub-crate) and the built-in `http` server (from the [composable-http-server](../../crates/http-server) sub-crate).
+This example demonstrates end-to-end OpenTelemetry trace propagation using the built-in `otel` capability (from the [composable-opentelemetry](../../crates/opentelemetry) sub-crate) and the built-in `http` server (from the [composable-http-server](../../crates/http-server) sub-crate).
 
 An HTTP request arrives with (or without) a `traceparent` header. `HttpService` opens a server span and writes the resulting `traceparent` into the invocation's propagation context. The `otel` capability surfaces that traceparent to the guest through `current-span-context` on the `wasi:otel/tracing` interface, and the guest emits a child span and log record. `HttpService` and `OtelService` each own their own OTLP exporter.
 

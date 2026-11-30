@@ -1,5 +1,5 @@
 [package]
-name = "composable-otel"
+name = "composable-opentelemetry"
 version.workspace = true
 description = "OpenTelemetry for Composable Runtime"
 edition.workspace = true
