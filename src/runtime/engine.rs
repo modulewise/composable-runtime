@@ -6,8 +6,8 @@ use anyhow::Result;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use wasmtime::{
-    Cache, Config, Engine, Store,
-    component::{Component as WasmComponent, Linker},
+    Cache, Config, Engine, ResourceLimiter, Store,
+    component::{Component as WasmComponent, InstancePre, Linker},
 };
 use wasmtime_wasi::cli::{WasiCli, WasiCliView};
 use wasmtime_wasi::clocks::{WasiClocks, WasiClocksView};
@@ -18,12 +18,23 @@ use wasmtime_wasi::{FsPerms, ResourceTable, WasiCtxBuilder};
 use wasmtime_wasi_http::WasiHttpCtx;
 
 use crate::component::ComponentInstance;
-use crate::composition::registry::{CapabilityRegistry, WasiVersion, split_wasi_kind};
-use crate::types::{ComponentError, ComponentState, Function, HttpHooks, Val};
+use crate::composition::registry::{
+    CapabilityRegistry, ComponentSpec, WasiVersion, split_wasi_kind,
+};
+use crate::types::{ComponentError, ComponentState, Function, HttpHooks, MemoryLimiter, Val};
+
+/// The total size an instance's linear memories may grow to.
+const INSTANCE_MEMORY_LIMIT: usize = 1 << 30;
+
+/// The host allocation allowed per lift from a guest, of the arguments for its
+/// calls into the host or its results for calls made by the host. wasmtime
+/// charges the size of a `Val` (48 bytes) per element, so a byte list costs 48
+/// times its length.
+const HOSTCALL_FUEL: usize = 512 << 20;
 
 /// Owns the wasmtime `Engine`, builds each component's `Linker` from the
 /// capabilities its spec grants, and covers the component lifecycle:
-/// `instantiate_from_bytes`, then `invoke` built on top of it.
+/// `instantiate`, then `invoke` built on top of it.
 #[derive(Clone)]
 pub(crate) struct ComponentEngine {
     engine: Engine,
@@ -206,15 +217,44 @@ impl ComponentEngine {
         Ok(linker)
     }
 
-    pub(crate) async fn instantiate_from_bytes(
+    pub(crate) async fn instantiate(
         &self,
-        bytes: &[u8],
-        capabilities: &[String],
+        spec: &ComponentSpec,
         capability_registry: &CapabilityRegistry,
         env_vars: &[(String, String)],
     ) -> Result<ComponentInstance> {
-        let component_bytes = bytes.to_vec();
-        let linker = self.create_linker(capabilities, capability_registry)?;
+        let pre = self.prepare(spec, capability_registry)?;
+        let state = self.create_state(spec, capability_registry, env_vars)?;
+        let mut store = Store::new(&self.engine, state);
+        store.limiter(|state| &mut state.memory_limiter);
+        store.set_hostcall_fuel(HOSTCALL_FUEL);
+        let instance = pre.instantiate_async(&mut store).await?;
+        Ok(ComponentInstance::new(store, instance))
+    }
+
+    // The spec's component compiled and linked against its capabilities, on
+    // first instantiation.
+    fn prepare<'a>(
+        &self,
+        spec: &'a ComponentSpec,
+        capability_registry: &CapabilityRegistry,
+    ) -> Result<&'a InstancePre<ComponentState>> {
+        if let Some(pre) = spec.prepared.0.get() {
+            return Ok(pre);
+        }
+        let linker = self.create_linker(&spec.capabilities, capability_registry)?;
+        let component = WasmComponent::from_binary(&self.engine, &spec.bytes)?;
+        let pre = linker.instantiate_pre(&component)?;
+        Ok(spec.prepared.0.get_or_init(|| pre))
+    }
+
+    fn create_state(
+        &self,
+        spec: &ComponentSpec,
+        capability_registry: &CapabilityRegistry,
+        env_vars: &[(String, String)],
+    ) -> Result<ComponentState> {
+        let capabilities = &spec.capabilities;
 
         // Build WASI context based on capabilities
         let mut wasi_builder = WasiCtxBuilder::new();
@@ -307,7 +347,7 @@ impl ComponentEngine {
             }
         }
 
-        let state = ComponentState {
+        Ok(ComponentState {
             wasi_ctx: wasi_builder.build(),
             wasi_http_ctx: if needs_http {
                 Some(WasiHttpCtx::new())
@@ -316,28 +356,27 @@ impl ComponentEngine {
             },
             resource_table: ResourceTable::new(),
             http_hooks,
+            memory_limiter: MemoryLimiter {
+                component: spec.name.clone(),
+                limit: INSTANCE_MEMORY_LIMIT,
+                total: 0,
+                last_growth: 0,
+            },
             extensions,
-        };
-
-        let mut store = Store::new(&self.engine, state);
-        let component = WasmComponent::from_binary(&self.engine, &component_bytes)?;
-        let instance = linker.instantiate_async(&mut store, &component).await?;
-
-        Ok(ComponentInstance::new(store, instance))
+        })
     }
 
     /// Single-use invocation: instantiate, call, drop.
     pub async fn invoke(
         &self,
-        bytes: &[u8],
-        capabilities: &[String],
+        spec: &ComponentSpec,
         capability_registry: &CapabilityRegistry,
         function: Function,
         args: Vec<Val>,
         env_vars: &[(String, String)],
     ) -> Result<Option<Val>> {
         let mut instance = self
-            .instantiate_from_bytes(bytes, capabilities, capability_registry, env_vars)
+            .instantiate(spec, capability_registry, env_vars)
             .await?;
 
         let result = instance.call(&function, args).await.map_err(|e| {
@@ -363,6 +402,47 @@ impl ComponentEngine {
             ));
         }
         Ok(result)
+    }
+}
+
+// A refused growth makes `memory.grow` return -1. Memories never shrink, and a
+// store grows one memory at a time, so the last growth is the one to undo if
+// it fails.
+impl ResourceLimiter for MemoryLimiter {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        let growth = desired.saturating_sub(current);
+        if self.total.saturating_add(growth) > self.limit {
+            tracing::warn!(
+                component = %self.component,
+                total = self.total,
+                growth,
+                limit = self.limit,
+                "refused growing linear memory past the instance's limit"
+            );
+            return Ok(false);
+        }
+        self.total += growth;
+        self.last_growth = growth;
+        Ok(true)
+    }
+
+    fn memory_grow_failed(&mut self, _error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.total -= self.last_growth;
+        Ok(())
+    }
+
+    fn table_growing(
+        &mut self,
+        _current: usize,
+        _desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        Ok(true)
     }
 }
 

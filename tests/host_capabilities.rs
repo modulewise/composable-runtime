@@ -4,6 +4,7 @@ use anyhow::Result;
 use composable_runtime::{ComponentState, HostCapability, Runtime};
 use serde::Deserialize;
 use std::any::{Any, TypeId};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use wasmtime::component::Linker;
 
 // Host capability that provides a greeter interface
@@ -467,6 +468,67 @@ async fn test_host_capability_state_isolated_per_instance() {
         .into_json()
         .expect("expected JSON");
     assert_eq!(result2, serde_json::json!(2));
+}
+
+// Counts its links, to show a component is linked once, not per instantiation.
+static COUNTED_LINKS: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Deserialize, Default)]
+struct LinkCountingCapability;
+
+impl HostCapability for LinkCountingCapability {
+    fn interfaces(&self) -> Vec<String> {
+        vec!["modulewise:test-host/counter".to_string()]
+    }
+
+    fn link(&self, linker: &mut Linker<ComponentState>) -> wasmtime::Result<()> {
+        COUNTED_LINKS.fetch_add(1, Ordering::SeqCst);
+        CounterCapability.link(linker)
+    }
+
+    fn create_state_boxed(&self) -> Result<Option<(TypeId, Box<dyn Any + Send>)>> {
+        CounterCapability.create_state_boxed()
+    }
+}
+
+#[tokio::test]
+async fn test_host_capability_linked_once_per_component() {
+    let component_wasm = component_calling_increment_twice();
+
+    let toml_content = format!(
+        r#"
+        [capability.counter]
+        type = "counter"
+
+        [component.guest]
+        uri = "{}"
+        imports = ["counter"]
+        "#,
+        component_wasm.display()
+    );
+
+    let toml_file = common::create_toml_test_file(&toml_content);
+
+    let runtime = Runtime::builder()
+        .from_path(&*toml_file)
+        .with_capability::<LinkCountingCapability>("counter")
+        .build()
+        .await
+        .expect("Failed to create runtime");
+
+    for _ in 0..3 {
+        let result = runtime
+            .host()
+            .invoke("guest", "count-twice", vec![], None)
+            .await
+            .expect("Failed to invoke")
+            .expect("expected a result")
+            .into_json()
+            .expect("expected JSON");
+        // Each instance still starts with its own state.
+        assert_eq!(result, serde_json::json!(2));
+    }
+    assert_eq!(COUNTED_LINKS.load(Ordering::SeqCst), 1);
 }
 
 // --- Tests for duplicate state type detection ---
