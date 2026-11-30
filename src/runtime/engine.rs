@@ -39,6 +39,8 @@ impl ComponentEngine {
         config.wasm_component_model_more_async_builtins(true);
         // Stackful async lift, so an async call can block on those reads.
         config.wasm_component_model_async_stackful(true);
+        // Cooperative threads.
+        config.wasm_component_model_threading(true);
         config.wasm_component_model_fixed_length_lists(true);
         config.wasm_component_model_map(true);
         // Named imports and exports: `name: namespace:package/interface`.

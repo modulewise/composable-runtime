@@ -23,7 +23,11 @@ jobs:
         CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     - name: Wait for indexing
       run: sleep 60
-    - name: Publish composable-http-gateway
-      run: cargo publish -p composable-http-gateway
+    - name: Publish composable-http-server
+      run: cargo publish -p composable-http-server
+      env:
+        CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    - name: Publish composable-opentelemetry
+      run: cargo publish -p composable-opentelemetry
       env:
         CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

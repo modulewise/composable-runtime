@@ -31,7 +31,7 @@ jobs:
     - name: Package binaries
       run: |
         mkdir -p dist
-        for bin in composable waspect composable-http-gateway; do
+        for bin in composable waspect composable-http-server; do
           cp target/${{ matrix.target }}/release/$bin dist/${bin}-${{ matrix.target }}
         done
     - name: Upload binaries

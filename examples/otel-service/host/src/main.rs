@@ -1,6 +1,6 @@
 use anyhow::Result;
 use composable_http_server::HttpService;
-use composable_otel::OtelService;
+use composable_opentelemetry::OtelService;
 use composable_runtime::Runtime;
 use tracing_subscriber::EnvFilter;
 

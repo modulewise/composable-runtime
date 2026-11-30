@@ -69,7 +69,7 @@ Register the service with a `RuntimeBuilder`:
 
 ```rust
 use composable_runtime::Runtime;
-use composable_otel::OtelService;
+use composable_opentelemetry::OtelService;
 
 let runtime = Runtime::builder()
     .from_paths(&config_paths)
