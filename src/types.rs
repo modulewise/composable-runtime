@@ -54,11 +54,24 @@ impl HttpHooks {
     }
 }
 
+/// Per-store memory limit, as the total size the instance's linear memories
+/// may grow to. The `ResourceLimiter` impl lives in `runtime::engine`.
+pub(crate) struct MemoryLimiter {
+    /// The component the store instantiates, for logging a refused growth.
+    pub(crate) component: String,
+    pub(crate) limit: usize,
+    /// The bytes of linear memory the instance holds.
+    pub(crate) total: usize,
+    /// The last growth allowed, removed from `total` if it then fails.
+    pub(crate) last_growth: usize,
+}
+
 /// State passed to Wasm components during execution.
 pub struct ComponentState {
     pub wasi_ctx: wasmtime_wasi::WasiCtx,
     pub wasi_http_ctx: Option<wasmtime_wasi_http::WasiHttpCtx>,
     pub(crate) http_hooks: HttpHooks,
+    pub(crate) memory_limiter: MemoryLimiter,
     pub resource_table: wasmtime_wasi::ResourceTable,
     pub(crate) extensions: HashMap<TypeId, Box<dyn Any + Send>>,
 }

@@ -99,12 +99,7 @@ impl Host {
             .ok_or_else(|| anyhow::anyhow!("Component '{component_name}' not found"))?;
 
         self.engine
-            .instantiate_from_bytes(
-                &spec.bytes,
-                &spec.capabilities,
-                &self.capability_registry,
-                env_vars,
-            )
+            .instantiate(spec, &self.capability_registry, env_vars)
             .await
     }
 }
@@ -125,14 +120,7 @@ async fn invoke_with_spec(
     })?;
 
     engine
-        .invoke(
-            &spec.bytes,
-            &spec.capabilities,
-            capability_registry,
-            function.clone(),
-            args,
-            env_vars,
-        )
+        .invoke(spec, capability_registry, function.clone(), args, env_vars)
         .await
 }
 

@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
-use std::sync::{Arc, RwLock};
-use wasmtime::component::{HasData, Linker};
+use std::sync::{Arc, OnceLock, RwLock};
+use wasmtime::component::{HasData, InstancePre, Linker};
 
 use super::composer::{Composable, Composer};
 use super::graph::{ComponentGraph, Edge, Node};
@@ -24,7 +24,8 @@ pub trait HostCapability: Send + Sync {
     /// Fully qualified interfaces this capability provides (namespace:package/interface@version)
     fn interfaces(&self) -> Vec<String>;
 
-    /// Add bindings to the linker. Called once per component instantiation.
+    /// Add bindings to the linker. Called once per component, when it is first
+    /// instantiated, so per-instance state belongs in `create_state_boxed`.
     fn link(&self, linker: &mut Linker<ComponentState>) -> wasmtime::Result<()>;
 
     /// Create per-component-instance state. Called once per component instantiation.
@@ -171,6 +172,23 @@ pub struct ComponentSpec {
     pub capabilities: Vec<String>,
     pub dependents: Vec<String>,
     pub functions: HashMap<String, Function>,
+    pub(crate) prepared: Prepared,
+}
+
+/// The component compiled and linked against its capabilities, on first
+/// instantiation.
+#[derive(Clone, Default)]
+pub(crate) struct Prepared(pub(crate) OnceLock<InstancePre<ComponentState>>);
+
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = if self.0.get().is_some() {
+            "prepared"
+        } else {
+            "not prepared"
+        };
+        f.write_str(state)
+    }
 }
 
 impl ComponentSpec {
@@ -815,6 +833,7 @@ async fn process_component(
         capabilities: all_capabilities.into_iter().collect(),
         dependents: Vec::new(),
         functions,
+        prepared: Prepared::default(),
     })
 }
 
@@ -906,6 +925,7 @@ mod tests {
             capabilities: Vec::new(),
             dependents: Vec::new(),
             functions: HashMap::new(),
+            prepared: Prepared::default(),
         });
         registry
     }
@@ -948,6 +968,7 @@ mod tests {
             capabilities: Vec::new(),
             dependents: Vec::new(),
             functions: HashMap::new(),
+            prepared: Prepared::default(),
         });
         // A factory or a `${wit(...)}` reference may name it.
         assert!(registry.get_component("_internal").is_some());
