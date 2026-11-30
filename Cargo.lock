@@ -437,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "composable-http-server"
-version = "0.5.0-alpha.5"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -460,7 +460,7 @@ dependencies = [
 
 [[package]]
 name = "composable-interceptor"
-version = "0.5.0-alpha.5"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "composable-opentelemetry"
-version = "0.5.0-alpha.5"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "composable-runtime",
@@ -492,7 +492,7 @@ dependencies = [
 
 [[package]]
 name = "composable-runtime"
-version = "0.5.0-alpha.5"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "bytes",
