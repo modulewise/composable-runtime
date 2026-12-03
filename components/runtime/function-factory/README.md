@@ -20,11 +20,17 @@ record function-metadata {
     description: option<string>,
     input-schema: json,
     output-schema: json,
+    error-schema: option<json>,
 }
 ```
 
 The `input-schema` declares a JSON object whose fields match the target's param
-names, and the `output-schema` declares the JSON value returned by the target.
+names. When the target returns a `result<T, E>`, `call` returns the target's
+`ok` as its own `ok` and the target's `err` as its own `err`, so the
+`output-schema` declares `T` and the `error-schema` declares `E`. A case
+without a payload is `null`. For a target returning anything else, `call`
+returns that value as `ok`, the `output-schema` declares it, and there is no
+`error-schema`.
 
 The generated component acts as a translator between JSON and WIT for the param
 and return types. Those can include composite types such as records, lists, and
@@ -70,7 +76,7 @@ uri = "factory:greeter-factory"
 imports = ["target", "mapper"]
 
 [component.greeter-factory]
-uri = "oci://ghcr.io/modulewise/component/function-factory:0.5.1"
+uri = "oci://ghcr.io/modulewise/component/function-factory:0.6.0"
 config.wit = "${wit(target)}"
 config.function = "greeter.greet"
 

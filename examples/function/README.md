@@ -44,7 +44,8 @@ metadata:
   "name": "greeter.greet",
   "description": "Greet someone by name",
   "input-schema": "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"],\"additionalProperties\":false}",
-  "output-schema": "{\"type\":\"string\"}"
+  "output-schema": "{\"type\":\"string\"}",
+  "error-schema": null
 }
 call:
 "Hello World!"

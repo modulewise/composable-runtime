@@ -23,8 +23,9 @@ jobs:
           rest="${tag#wit-}"
           name="${rest%-v*}"
           version="${rest##*-v}"
-          wit_dir="components/${name}/wit"
-          wkg_toml="components/${name}/wkg.toml"
+          dir="components/${name}"
+          wit_dir="${dir}/wit"
+          wkg_toml="${dir}/wkg.toml"
           package_wit="${wit_dir}/package.wit"
           for f in "$wit_dir" "$wkg_toml" "$package_wit"; do
             if [ ! -e "$f" ]; then
@@ -38,13 +39,19 @@ jobs:
             echo "Failed to extract namespace from $package_wit" >&2
             exit 1
           fi
-          # The package must declare the same version as the tag name.
+          # The package must declare the same name and version as the tag.
+          declared_name=$(sed -nE 's/^package [a-z][a-z0-9-]*:([a-z][a-z0-9-]*)@.+;$/\1/p' "$package_wit" | head -1)
+          if [ "$declared_name" != "$name" ]; then
+            echo "Tag name ($name) does not match $package_wit ($declared_name)" >&2
+            exit 1
+          fi
           declared=$(sed -nE 's/^package [a-z][a-z0-9-]*:[a-z][a-z0-9-]*@(.+);$/\1/p' "$package_wit" | head -1)
           if [ "$declared" != "$version" ]; then
             echo "Tag version ($version) does not match $package_wit ($declared)" >&2
             exit 1
           fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "namespace=$ns" >> "$GITHUB_OUTPUT"
           echo "wkg_toml=$wkg_toml" >> "$GITHUB_OUTPUT"
@@ -75,7 +82,7 @@ jobs:
         run: cargo binstall wkg --no-confirm
 
       - name: Build WIT package
-        working-directory: components/${{ steps.parse.outputs.name }}
+        working-directory: ${{ steps.parse.outputs.dir }}
         run: wkg wit build --output /tmp/wit-package.wasm
 
       - name: Login to GitHub Container Registry
