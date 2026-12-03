@@ -3,7 +3,9 @@
 use anyhow::{Context, Result};
 
 use composable_factory::wit::PackageSource;
-use composable_factory::world::{ExportedFunction, ImportedFunction, Imports, Param, ValueSpec};
+use composable_factory::world::{
+    ExportedFunction, ImportedFunction, Imports, Kind, Param, Type, Value, ValueSpec, arm,
+};
 use composable_factory::{ComponentBuilder, World};
 
 use crate::deserializer::JsonDeserializer;
@@ -121,12 +123,22 @@ impl Factory {
         Ok(candidates)
     }
 
-    /// Derive schemas from the target function.
+    /// Derive schemas from the target function. A target returning a `result`
+    /// has its `ok` described by the output schema and its `err` by the error
+    /// schema. Any other target has no error schema.
     fn build_metadata(&self, function: &ExportedFunction, imports: &Imports) -> Result<()> {
         let (function_name, target) = self.target(imports)?;
         let input_schema = composable_factory::schema::input_schema(&target.params()).to_string();
-        let output_schema =
-            composable_factory::schema::output_schema(target.result_type()).to_string();
+        let (output_schema, error_schema) = match result_cases(target.result_type()) {
+            Some((ok, err)) => (
+                composable_factory::schema::output_schema(ok),
+                Some(composable_factory::schema::output_schema(err).to_string()),
+            ),
+            None => (
+                composable_factory::schema::output_schema(target.result_type()),
+                None,
+            ),
+        };
 
         let spec = ValueSpec::ok(ValueSpec::record([
             ("name", ValueSpec::string(&function_name)),
@@ -135,7 +147,14 @@ impl Factory {
                 ValueSpec::optional_string(self.description.as_deref()),
             ),
             ("input-schema", ValueSpec::string(input_schema)),
-            ("output-schema", ValueSpec::string(output_schema)),
+            (
+                "output-schema",
+                ValueSpec::string(output_schema.to_string()),
+            ),
+            (
+                "error-schema",
+                ValueSpec::optional_string(error_schema.as_deref()),
+            ),
         ]));
 
         function
@@ -147,7 +166,9 @@ impl Factory {
 
     /// Deserialize the JSON input into the target function's params via the
     /// deserializer visitor, serialize its result to JSON via the serializer
-    /// visitor, and write the JSON value as the function result.
+    /// visitor, and write the JSON value as the function result. A target's
+    /// `result` is written case for case, its `ok` as the function's `ok` and
+    /// its `err` as the function's `err`. Any other return value is `ok`.
     fn build_call(&self, function: &ExportedFunction, imports: &Imports) -> Result<()> {
         let (_, target) = self.target(imports)?;
 
@@ -172,19 +193,52 @@ impl Factory {
         // Release the deserializer.
         deserializer.close()?;
 
-        // Serialize the target function's result to JSON.
-        let mut serializer = JsonSerializer::new(imports.interface("serializer")?)?;
-        match result {
-            Some(result) => result.read_with(&mut serializer)?,
-            None => serializer.add_null()?,
-        }
-        let json = serializer.into_json()?;
-
-        // Write the JSON to the `ok` case of the function's result.
-        function
+        let output = function
             .result()
             .context("the function export must have a result type")?
-            .value()
-            .write(&ValueSpec::ok(json))
+            .value();
+
+        // A target's `ok` is what the function returns on success, and its
+        // `err` is what the function reports as a failure.
+        if let Some(result) = &result
+            && matches!(result.ty().kind(), Kind::Result { .. })
+        {
+            return result.dispatch(vec![
+                arm("ok", |payload| {
+                    write_case(&output, "ok", payload.as_ref(), imports)
+                }),
+                arm("err", |payload| {
+                    write_case(&output, "err", payload.as_ref(), imports)
+                }),
+            ]);
+        }
+
+        // Any other return value, or none, is the function's `ok`.
+        write_case(&output, "ok", result.as_ref(), imports)
     }
+}
+
+/// The `ok` and `err` types of a `result`, or none for any other type.
+fn result_cases(ty: Option<Type>) -> Option<(Option<Type>, Option<Type>)> {
+    match ty?.kind() {
+        Kind::Result { ok, err } => Some((ok, err)),
+        _ => None,
+    }
+}
+
+/// Write `value` as JSON into the `case` (`ok` or `err`) of the function's
+/// `output`, or JSON `null` when there is no value.
+fn write_case(output: &Value, case: &str, value: Option<&Value>, imports: &Imports) -> Result<()> {
+    let mut serializer = JsonSerializer::new(imports.interface("serializer")?)?;
+    match value {
+        Some(value) => value.read_with(&mut serializer)?,
+        None => serializer.add_null()?,
+    }
+    let json = serializer.into_json()?;
+    let spec = match case {
+        "ok" => ValueSpec::ok(json),
+        "err" => ValueSpec::err(json),
+        other => anyhow::bail!("a function's result has no case '{other}'"),
+    };
+    output.write(&spec)
 }

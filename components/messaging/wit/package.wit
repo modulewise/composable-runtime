@@ -1,4 +1,4 @@
-package modulewise:messaging@0.1.0;
+package composable:messaging@0.1.0;
 
 /// Core message types.
 interface types {

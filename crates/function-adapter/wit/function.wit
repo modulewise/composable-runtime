@@ -1,4 +1,4 @@
-package composable:runtime@0.1.0;
+package composable:runtime@0.2.0;
 
 interface function {
     type json = string;
@@ -7,10 +7,16 @@ interface function {
         name: string,
         description: option<string>,
         input-schema: json,
+        /// The schema of what `call` returns as `ok`.
         output-schema: json,
+        /// The schema of what `call` returns as `err`, when the function
+        /// declares what it reports as a failure.
+        error-schema: option<json>,
     }
 
     metadata: async func() -> result<function-metadata, string>;
 
+    /// Call the function with its input as a JSON object. `ok` is what it
+    /// returns on success, and `err` is what it reports as a failure.
     call: async func(input: json) -> result<json, json>;
 }

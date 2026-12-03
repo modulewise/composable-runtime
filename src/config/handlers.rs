@@ -116,7 +116,7 @@ impl ConfigHandler for CapabilityConfigHandler {
 }
 
 /// Generates a `composable:runtime/function` for a target's function.
-const FUNCTION_FACTORY: &str = "oci://ghcr.io/modulewise/component/function-factory:0.5.1";
+const FUNCTION_FACTORY: &str = "oci://ghcr.io/modulewise/component/function-factory:0.6.0";
 
 /// Maps between JSON and the WIT values of generated functions.
 const JSON_MAPPER: &str = "oci://ghcr.io/modulewise/component/json-mapper:0.4.0";

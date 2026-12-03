@@ -1,6 +1,6 @@
 [workspace]
 members = [
-    "function-factory",
+    "runtime/function-factory",
 ]
 resolver = "3"
 
