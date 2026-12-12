@@ -32,7 +32,7 @@ http-body = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server-graceful", "tokio"] }
-jsonschema = { version = "0.64", default-features = false }
+jsonschema = { version = "0.66", default-features = false }
 opentelemetry = "0.33"
 opentelemetry-otlp = { version = "0.33", default-features = false }
 opentelemetry_sdk = "0.33"
@@ -42,11 +42,11 @@ tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
-wasm-encoder = "0.263"
-wasmparser = "0.263"
+wasm-encoder = "0.264"
+wasmparser = "0.264"
 wasmtime = { version = "51", features = ["component-model-async"] }
-wat = "1.263"
-wit-parser = "0.263"
+wat = "1.264"
+wit-parser = "0.264"
 
 [dependencies]
 anyhow.workspace = true
@@ -80,7 +80,7 @@ wasmtime = { workspace = true }
 wasmtime-wasi = { version = "51", features = ["p3"] }
 wasmtime-wasi-http = { version = "51", features = ["p3"] }
 wasmtime-wasi-io = "51"
-wit-component = "0.263"
+wit-component = "0.264"
 wit-parser.workspace = true
 
 [dev-dependencies]

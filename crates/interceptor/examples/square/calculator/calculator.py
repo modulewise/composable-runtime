@@ -1,6 +1,7 @@
-import wit_world
+import wit
 
-class WitWorld(wit_world.WitWorld):
+@wit.guest
+class Calculator(wit.WorldExports):
     def add(self, a: int, b: int) -> int:
         return a + b
 

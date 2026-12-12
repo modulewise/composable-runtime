@@ -101,10 +101,10 @@ pub fn wasm_type_str(wt: &WasmType) -> &'static str {
 }
 
 /// Flatten a wit_parser::Type into core wasm type strings.
-pub fn flat_types(resolve: &Resolve, ty: Type) -> Result<Vec<&'static str>> {
+pub fn flat_types(resolve: &Resolve, world: WorldId, ty: Type) -> Result<Vec<&'static str>> {
     let mut buf = [WasmType::I32; 64];
     let mut flat = wit_parser::abi::FlatTypes::new(&mut buf);
-    let ok = resolve.push_flat(&ty, &mut flat);
+    let ok = resolve.push_flat(world, &ty, &mut flat);
     if !ok {
         anyhow::bail!(
             "type '{:?}' has too many flat fields to represent directly; use indirection",
@@ -428,41 +428,53 @@ mod tests {
 
     // === flat_types ===
 
+    fn empty_world() -> (Resolve, WorldId) {
+        let mut resolve = Resolve::default();
+        let package = resolve
+            .push_source("test.wit", "package test:test;\nworld test {}")
+            .unwrap();
+        let world = resolve.select_world(&[package], Some("test")).unwrap();
+        (resolve, world)
+    }
+
     #[test]
     fn flat_types_s32() {
-        let resolve = Resolve::default();
-        assert_eq!(flat_types(&resolve, Type::S32).unwrap(), vec!["i32"]);
+        let (resolve, world) = empty_world();
+        assert_eq!(flat_types(&resolve, world, Type::S32).unwrap(), vec!["i32"]);
     }
 
     #[test]
     fn flat_types_u64() {
-        let resolve = Resolve::default();
-        assert_eq!(flat_types(&resolve, Type::U64).unwrap(), vec!["i64"]);
+        let (resolve, world) = empty_world();
+        assert_eq!(flat_types(&resolve, world, Type::U64).unwrap(), vec!["i64"]);
     }
 
     #[test]
     fn flat_types_f32() {
-        let resolve = Resolve::default();
-        assert_eq!(flat_types(&resolve, Type::F32).unwrap(), vec!["f32"]);
+        let (resolve, world) = empty_world();
+        assert_eq!(flat_types(&resolve, world, Type::F32).unwrap(), vec!["f32"]);
     }
 
     #[test]
     fn flat_types_f64() {
-        let resolve = Resolve::default();
-        assert_eq!(flat_types(&resolve, Type::F64).unwrap(), vec!["f64"]);
+        let (resolve, world) = empty_world();
+        assert_eq!(flat_types(&resolve, world, Type::F64).unwrap(), vec!["f64"]);
     }
 
     #[test]
     fn flat_types_bool() {
-        let resolve = Resolve::default();
-        assert_eq!(flat_types(&resolve, Type::Bool).unwrap(), vec!["i32"]);
+        let (resolve, world) = empty_world();
+        assert_eq!(
+            flat_types(&resolve, world, Type::Bool).unwrap(),
+            vec!["i32"]
+        );
     }
 
     #[test]
     fn flat_types_string() {
-        let resolve = Resolve::default();
+        let (resolve, world) = empty_world();
         assert_eq!(
-            flat_types(&resolve, Type::String).unwrap(),
+            flat_types(&resolve, world, Type::String).unwrap(),
             vec!["i32", "i32"]
         );
     }

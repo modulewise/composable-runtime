@@ -11,7 +11,7 @@ cargo run --manifest-path ../../Cargo.toml -- \
   --output lib/interceptor.wasm
 
 echo "Building calculator (Python)..."
-(cd calculator && uvx componentize-py \
+(cd calculator && uvx componentize-py==0.26.0 \
   --wit-path ../../wit \
   --world calculator-world \
   componentize calculator \

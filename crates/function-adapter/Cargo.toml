@@ -7,5 +7,3 @@ edition = "2024"
 anyhow = "1"
 clap.workspace = true
 composable-factory = { git = "https://github.com/modulewise/composable-factory", branch = "main" }
-wasm-encoder.workspace = true
-wit-parser.workspace = true
