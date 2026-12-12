@@ -4,7 +4,7 @@
 use std::fmt::Write;
 
 use anyhow::Result;
-use wit_parser::{Param, Resolve, Type};
+use wit_parser::{Param, Resolve, Type, WorldId};
 
 use crate::types::*;
 
@@ -110,6 +110,7 @@ fn collect_intercepted(
                         let import_module = format!("target-{iface_idx}");
                         result.push(derive_intercepted_function(
                             resolve,
+                            target.world_id,
                             export_name,
                             import_module,
                             ifn,
@@ -122,6 +123,7 @@ fn collect_intercepted(
                 if let FunctionExport::Intercepted(ifn) = fe {
                     result.push(derive_intercepted_function(
                         resolve,
+                        target.world_id,
                         ifn.name.clone(),
                         "target-func".to_string(),
                         ifn,
@@ -136,6 +138,7 @@ fn collect_intercepted(
 // Derive an InterceptedFunction, pre-computing all ABI info from the function data.
 fn derive_intercepted_function(
     resolve: &Resolve,
+    world: WorldId,
     export_name: String,
     import_module: String,
     ifn: &wit_parser::Function,
@@ -143,12 +146,12 @@ fn derive_intercepted_function(
     let param_flat_types: Vec<Vec<&'static str>> = ifn
         .params
         .iter()
-        .map(|p| flat_types(resolve, p.ty))
+        .map(|p| flat_types(resolve, world, p.ty))
         .collect::<Result<_>>()?;
 
     let result_flat_types: Vec<&'static str> = ifn
         .result
-        .map(|ty| flat_types(resolve, ty))
+        .map(|ty| flat_types(resolve, world, ty))
         .transpose()?
         .unwrap_or_default();
 

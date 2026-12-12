@@ -618,8 +618,9 @@ impl InterceptorBuilder {
     // Two-phase encoding (mirrors wit-component's NestedComponentTypeEncoder):
     //   Phase 1 (export_types=false): encode types structurally, named types
     //     become imports with Eq bounds. Encode and import functions.
-    //   Phase 2 (export_types=true): re-encode all types as real exports,
-    //     re-encode functions and export with type ascription.
+    //   Phase 2 (export_types=true): export each used type as its phase 1
+    //     import, re-encode owned types as real exports, re-encode functions
+    //     and export with type ascription.
     fn export_nested_interface(
         &mut self,
         resolve: &Resolve,
@@ -654,6 +655,16 @@ impl InterceptorBuilder {
                 &mut import_type_map,
             )?;
         }
+
+        // The phase 1 indices of types owned by other interfaces, for phase 2.
+        let foreign_type_map: HashMap<_, _> = import_type_map
+            .iter()
+            .filter(|(id, _)| {
+                matches!(resolve.types[**id].owner,
+                    TypeOwner::Interface(owner) if owner != ie.interface_id)
+            })
+            .map(|(id, idx)| (*id, *idx))
+            .collect();
 
         // Encode and import functions (using type indices from above).
         for (func_name, _) in component_funcs {
@@ -698,12 +709,34 @@ impl InterceptorBuilder {
         }
 
         // Phase 2: export types and functions.
-        // Re-encode with export_types=true so named types become real exports.
-        let mut export_type_map = HashMap::new();
+        // Types owned by other interfaces keep their phase 1 imports, so a
+        // used type is exported as the type it was given rather than a new
+        // one.
+        let mut export_type_map: HashMap<_, _> = foreign_type_map;
         let mut export_names = Vec::new();
 
-        // Export all types (used + owned).
-        for name in ie.used_types.iter().chain(&ie.owned_types) {
+        for name in &ie.used_types {
+            let type_id = interface.types[name.as_str()];
+            let mut enc = NestedTypeEncoder {
+                builder: &mut nested,
+                export_types: true,
+                import_names: &mut export_names,
+            };
+            let ComponentValType::Type(imported) = encoder::encode_valtype(
+                resolve,
+                &wit_parser::Type::Id(type_id),
+                &mut enc,
+                &mut export_type_map,
+            )?
+            else {
+                anyhow::bail!("used type '{name}' is not an indexed type");
+            };
+            let exported = nested.export(name, ComponentExportKind::Type, imported, None);
+            export_type_map.insert(type_id, exported);
+        }
+
+        // Owned types are encoded and exported under their own names.
+        for name in &ie.owned_types {
             let type_id = interface.types[name.as_str()];
             let mut enc = NestedTypeEncoder {
                 builder: &mut nested,
