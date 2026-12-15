@@ -874,7 +874,7 @@ mod tests {
         registry
     }
 
-    // A spec for `bytes` with no imports, exports or dependencies.
+    // A spec for `bytes` with no imports, exports, or dependencies.
     fn spec(name: &str, bytes: Vec<u8>) -> ComponentSpec {
         let bytes: Arc<[u8]> = Arc::from(bytes);
         let composable = Composable {

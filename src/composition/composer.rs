@@ -76,8 +76,8 @@ struct Composition {
 }
 
 impl Composition {
-    /// Add `component` with its plugs, and theirs, wiring each import its
-    /// plugs satisfy. Returns its node, its package and the imports none of
+    /// Add `component` with its plugs, recursively, wiring each import its
+    /// plugs satisfy. Returns its node, its package, and the imports none of
     /// its plugs satisfies.
     fn add(&mut self, component: &Composable) -> Result<(NodeId, PackageId, Vec<Import>)> {
         let package = self.package_of(&component.bytes)?;
