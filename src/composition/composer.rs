@@ -14,11 +14,11 @@ const CONFIG_STORE: &str = "wasi:config/store@0.2.0-rc.1";
 /// its imports once composed.
 #[derive(Debug)]
 pub struct Composable {
-    /// Matches named imports. None for a generated component with no TOML.
+    /// The name of its definition. A named import of the same name can be
+    /// satisfied by its unnamed export of the interface. None for a component
+    /// without a definition, such as a config component or an advice wrapper.
     pub name: Option<String>,
     pub bytes: Arc<[u8]>,
-    /// The imports its bytes don't satisfy. Its plugs satisfy some of them
-    /// once composed.
     pub imports: Vec<Import>,
     pub exports: Vec<Export>,
     /// Not composed in yet, each with its own plugs. A plug shared by several
