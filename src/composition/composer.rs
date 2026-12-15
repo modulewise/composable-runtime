@@ -11,8 +11,8 @@ use crate::types::{Export, Import, Interface, InterfaceName};
 const CONFIG_STORE: &str = "wasi:config/store@0.2.0-rc.1";
 
 /// A component during the composition phase, with the components that satisfy
-/// its imports once composed. Each compose produces a new one.
-#[derive(Debug, Clone)]
+/// its imports once composed.
+#[derive(Debug)]
 pub struct Composable {
     /// Matches named imports. None for a generated component with no TOML.
     pub name: Option<String>,
@@ -26,21 +26,19 @@ pub struct Composable {
     pub plugs: Vec<Arc<Composable>>,
 }
 
-pub struct Composer;
-
-impl Composer {
-    /// Compose a component with its plugs, and theirs, in one graph. Each of
-    /// a component's imports is satisfied by at most one of its plugs, as
+impl Composable {
+    /// Compose this component with its plugs, and theirs, in one graph. Each
+    /// of a component's imports is satisfied by at most one of its plugs, as
     /// chosen by `select_plug`, and every plug must satisfy at least one. A
     /// plug shared by several components is instantiated once, and identical
-    /// bytes are embedded once. The result has the component's name and
-    /// exports, its remaining unsatisfied imports, and no plugs.
-    pub fn compose(component: &Composable) -> Result<Composable> {
-        if component.plugs.is_empty() {
-            return Ok(component.clone());
+    /// bytes are embedded once. Returns the composed bytes and the imports
+    /// none of its plugs satisfies.
+    pub fn compose(&self) -> Result<(Arc<[u8]>, Vec<Import>)> {
+        if self.plugs.is_empty() {
+            return Ok((Arc::clone(&self.bytes), self.imports.clone()));
         }
         let mut composition = Composition::default();
-        let (instance, package, imports) = composition.instantiate(component)?;
+        let (node, package, imports) = composition.add(self)?;
         let mut graph = composition.graph;
 
         let exports: Vec<String> = graph.types()[graph[package].ty()]
@@ -49,7 +47,7 @@ impl Composer {
             .cloned()
             .collect();
         for name in exports {
-            let export = graph.alias_instance_export(instance, &name)?;
+            let export = graph.alias_instance_export(node, &name)?;
             graph.export(export, &name)?;
         }
 
@@ -62,34 +60,28 @@ impl Composer {
             anyhow::anyhow!("Failed to encode composition: {:#}", anyhow::Error::from(e))
         })?;
 
-        Ok(Composable {
-            name: component.name.clone(),
-            bytes: Arc::from(bytes),
-            imports,
-            exports: component.exports.clone(),
-            plugs: Vec::new(),
-        })
+        Ok((Arc::from(bytes), imports))
     }
 }
 
-/// One graph being composed, with the instance of each plug and the package
-/// of each distinct bytes already in it.
+/// A composition being built, including the wac graph, with the node of each
+/// plug and the package of each distinct bytes already in it.
 #[derive(Default)]
 struct Composition {
     graph: CompositionGraph,
     /// Keyed by the plug's address, since a shared plug is one `Arc`.
-    instances: HashMap<*const Composable, NodeId>,
+    nodes: HashMap<*const Composable, NodeId>,
     /// Keyed by the SHA-256 digest of the bytes.
     packages: HashMap<[u8; 32], PackageId>,
 }
 
 impl Composition {
-    /// Instantiate `component` with its plugs' instances as arguments.
-    /// Returns its instance, its package and the imports none of its plugs
-    /// satisfies.
-    fn instantiate(&mut self, component: &Composable) -> Result<(NodeId, PackageId, Vec<Import>)> {
+    /// Add `component` with its plugs, and theirs, wiring each import its
+    /// plugs satisfy. Returns its node, its package and the imports none of
+    /// its plugs satisfies.
+    fn add(&mut self, component: &Composable) -> Result<(NodeId, PackageId, Vec<Import>)> {
         let package = self.package_of(&component.bytes)?;
-        let instance = self.graph.instantiate(package);
+        let node = self.graph.instantiate(package);
 
         let mut used = vec![false; component.plugs.len()];
         let mut imports = Vec::new();
@@ -99,12 +91,10 @@ impl Composition {
                 continue;
             };
             used[index] = true;
-            let plug_instance = self.instance_of(&component.plugs[index])?;
-            let argument = self
-                .graph
-                .alias_instance_export(plug_instance, &export.name)?;
+            let plug_node = self.node_of(&component.plugs[index])?;
+            let argument = self.graph.alias_instance_export(plug_node, &export.name)?;
             self.graph
-                .set_instantiation_argument(instance, &import.name, argument)?;
+                .set_instantiation_argument(node, &import.name, argument)?;
         }
         if let Some(index) = used.iter().position(|used| !used) {
             match &component.plugs[index].name {
@@ -112,17 +102,17 @@ impl Composition {
                 None => bail!("no import is satisfied by a plug's exports"),
             }
         }
-        Ok((instance, package, imports))
+        Ok((node, package, imports))
     }
 
-    /// The instance of `plug`: the one already in the graph, or a new one.
-    fn instance_of(&mut self, plug: &Arc<Composable>) -> Result<NodeId> {
-        if let Some(instance) = self.instances.get(&Arc::as_ptr(plug)) {
-            return Ok(*instance);
+    /// The node of `plug`; either the one already in the graph, or a new one.
+    fn node_of(&mut self, plug: &Arc<Composable>) -> Result<NodeId> {
+        if let Some(node) = self.nodes.get(&Arc::as_ptr(plug)) {
+            return Ok(*node);
         }
-        let (instance, _, _) = self.instantiate(plug)?;
-        self.instances.insert(Arc::as_ptr(plug), instance);
-        Ok(instance)
+        let (node, _, _) = self.add(plug)?;
+        self.nodes.insert(Arc::as_ptr(plug), node);
+        Ok(node)
     }
 
     /// The package of `bytes`, registered once for identical bytes.
@@ -149,19 +139,36 @@ pub(crate) fn config_component(
     name: Option<String>,
     config: &HashMap<String, serde_json::Value>,
 ) -> Result<Composable> {
-    let export = Export {
-        name: CONFIG_STORE.to_string(),
-        interface: Some(Interface {
-            name: Some(InterfaceName::parse(CONFIG_STORE)?),
-        }),
-    };
+    let mut properties = Vec::new();
+    for (key, value) in config {
+        flatten_config(key, value, &mut properties)?;
+    }
+    let bytes = componentized_static_config::create_component(properties)
+        .map_err(|e| anyhow::anyhow!("Failed to create config component: {e}"))?;
     Ok(Composable {
         name,
-        bytes: Arc::from(create_config_component(config)?),
+        bytes: Arc::from(bytes),
         imports: Vec::new(),
-        exports: vec![export],
+        exports: vec![config_store_export()],
         plugs: Vec::new(),
     })
+}
+
+/// Whether a generated config component satisfies `import`, as
+/// `select_export` matches it.
+pub(crate) fn is_config_store(import: &Import) -> bool {
+    select_export(import, None, &[config_store_export()]).is_some()
+}
+
+/// The export of every generated config component.
+fn config_store_export() -> Export {
+    let interface = InterfaceName::parse(CONFIG_STORE).expect("CONFIG_STORE is an interface name");
+    Export {
+        name: CONFIG_STORE.to_string(),
+        interface: Some(Interface {
+            name: Some(interface),
+        }),
+    }
 }
 
 /// The plug index along with its export that satisfies `import`, or None if no
@@ -241,16 +248,6 @@ pub(crate) fn select_export<'a>(
                 .filter(implements)
                 .find(|export| !export.is_named())
         })
-}
-
-// Generate a wasi:config/store component from key/value configuration
-fn create_config_component(config: &HashMap<String, serde_json::Value>) -> Result<Vec<u8>> {
-    let mut config_properties = Vec::new();
-    for (key, value) in config {
-        flatten_config(key, value, &mut config_properties)?;
-    }
-    componentized_static_config::create_component(config_properties)
-        .map_err(|e| anyhow::anyhow!("Failed to create config component: {e}"))
 }
 
 /// Recursively flatten nested JSON objects into dot-delimited keys.
@@ -355,9 +352,9 @@ mod tests {
         })
     }
 
-    // The root composed over the first and second callers, each with the
-    // given counter.
-    fn compose_root(first_counter: Arc<Composable>, second_counter: Arc<Composable>) -> Composable {
+    // The bytes of the root composed over the first and second callers, each
+    // with the given counter.
+    fn compose_root(first_counter: Arc<Composable>, second_counter: Arc<Composable>) -> Arc<[u8]> {
         let first = composable(
             "first",
             &CALLER.replace("INTERFACE", "test:callers/first"),
@@ -369,14 +366,15 @@ mod tests {
             vec![second_counter],
         );
         let root = composable("root", ROOT, vec![first, second]);
-        Composer::compose(&root).expect("composed")
+        let (bytes, _) = root.compose().expect("composed");
+        bytes
     }
 
-    // The counts the first and then the second caller get from their
-    // counters.
-    fn counts(composed: &Composable) -> (u32, u32) {
+    // The counts the first and then the second caller in `composed` get from
+    // their counters.
+    fn counts(composed: &[u8]) -> (u32, u32) {
         let engine = Engine::default();
-        let component = Component::new(&engine, &composed.bytes).expect("valid");
+        let component = Component::new(&engine, composed).expect("valid");
         let mut store = Store::new(&engine, ());
         let instance = Linker::new(&engine)
             .instantiate(&mut store, &component)
@@ -409,7 +407,7 @@ mod tests {
         let counter = composable("counter", COUNTER, Vec::new());
         let composed = compose_root(Arc::clone(&counter), Arc::clone(&counter));
 
-        assert_eq!(occurrences(&composed.bytes, &counter.bytes), 1);
+        assert_eq!(occurrences(&composed, &counter.bytes), 1);
         assert_eq!(counts(&composed), (1, 2));
     }
 
@@ -419,7 +417,29 @@ mod tests {
         let second_counter = composable("second-counter", COUNTER, Vec::new());
         let composed = compose_root(Arc::clone(&first_counter), second_counter);
 
-        assert_eq!(occurrences(&composed.bytes, &first_counter.bytes), 1);
+        assert_eq!(occurrences(&composed, &first_counter.bytes), 1);
         assert_eq!(counts(&composed), (1, 1));
+    }
+
+    // An import named `name` of `interface`.
+    fn import(name: &str, interface: &str) -> Import {
+        Import {
+            name: name.to_string(),
+            interface: Some(Interface {
+                name: Some(InterfaceName::parse(interface).expect("interface name")),
+            }),
+        }
+    }
+
+    #[test]
+    fn only_an_import_the_config_component_satisfies_is_a_config_store() {
+        let store = "wasi:config/store@0.2.0-rc.1";
+        assert!(is_config_store(&import(store, store)));
+
+        let other_version = "wasi:config/store@0.3.0";
+        assert!(!is_config_store(&import(other_version, other_version)));
+
+        // A named import, which the unnamed config component can't satisfy.
+        assert!(!is_config_store(&import("settings", store)));
     }
 }

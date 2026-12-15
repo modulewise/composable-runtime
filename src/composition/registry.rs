@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use std::sync::{Arc, OnceLock, RwLock};
 use wasmtime::component::{HasData, InstancePre, Linker};
 
-use super::composer::{Composable, Composer, config_component};
+use super::composer::{Composable, config_component, is_config_store};
 use super::graph::{ComponentGraph, Edge, Node};
 use super::resolver::Resolvers;
 use super::wit::{Parser, extract_wit};
@@ -612,32 +612,6 @@ fn parse_semver(version: &str) -> Option<(u32, u32, u32)> {
     None
 }
 
-// Composes `component` with its plugs, its config and the dependencies it
-// imports, in one graph.
-fn compose_with(component: &Composable, definition: &ComponentDefinition) -> Result<Composable> {
-    if component.plugs.is_empty() {
-        return Ok(component.clone());
-    }
-    let names: Vec<&str> = component
-        .plugs
-        .iter()
-        .filter_map(|plug| plug.name.as_deref())
-        .collect();
-    let composed = Composer::compose(component).map_err(|e| {
-        anyhow::anyhow!(
-            "Failed composing '{}' with dependencies {names:?}: {e}",
-            definition.name
-        )
-    })?;
-    if !names.is_empty() {
-        tracing::info!(
-            "Composed component '{}' with dependencies {names:?}",
-            definition.name
-        );
-    }
-    Ok(composed)
-}
-
 // Turn a definition and its resolved bytes into a spec: parse, compose with
 // config and dependencies, then check that every import is satisfied.
 async fn process_component(
@@ -694,6 +668,7 @@ async fn process_component(
     };
 
     // The dependencies are plugs, composed with the component in one graph.
+    let mut plug_names = Vec::new();
     for (dependency_node, edge) in dependencies {
         match dependency_node {
             Node::Component(dependency_def) => {
@@ -703,12 +678,10 @@ async fn process_component(
                     &component_metadata,
                 )?;
                 if matches!(edge, Edge::Interceptor(_)) && is_advice_component(&component.exports) {
-                    // The advice wraps the component as composed so far, with
-                    // its config and the dependencies before this one. Its
-                    // importers get the result whole.
-                    let advice = compose_with(&component, definition)?;
                     // Current component is advice; the dependency is the target.
-                    // Generate a wrapper from the target, plug in advice + target.
+                    // Generate a wrapper from the target, and plug in the advice,
+                    // with its config and the dependencies before this one, and
+                    // the target. Its importers get the full result.
                     let wrapper_bytes = composable_interceptor::create_from_component(
                         &component_spec.bytes,
                         &[],
@@ -733,21 +706,11 @@ async fn process_component(
                         bytes: Arc::from(wrapper_bytes),
                         imports: wrapper_imports,
                         exports: wrapper_exports,
-                        plugs: vec![Arc::new(advice)],
+                        plugs: vec![Arc::new(component), Arc::clone(&component_spec.composable)],
                     };
-                    let composed_wrapper = Composer::compose(&wrapper).map_err(|e| {
+                    let (bytes, _) = wrapper.compose().map_err(|e| {
                         anyhow::anyhow!(
-                            "Failed composing interceptor wrapper with advice '{}': {e}",
-                            definition.name,
-                        )
-                    })?;
-                    let composed = Composer::compose(&Composable {
-                        plugs: vec![Arc::clone(&component_spec.composable)],
-                        ..composed_wrapper
-                    })
-                    .map_err(|e| {
-                        anyhow::anyhow!(
-                            "Failed composing '{}' with target '{}': {e}",
+                            "Failed composing advice '{}' with target '{}': {e}",
                             definition.name,
                             dependency_def.name,
                         )
@@ -756,8 +719,8 @@ async fn process_component(
                     // The composed result should be functionally equivalent to
                     // the target: same exports/functions and remaining imports
                     component = Composable {
-                        name: component.name,
-                        bytes: composed.bytes,
+                        name: Some(definition.name.clone()),
+                        bytes,
                         imports: component_spec.imports.clone(),
                         exports: component_spec.exports.clone(),
                         plugs: Vec::new(),
@@ -771,6 +734,7 @@ async fn process_component(
                     );
                 } else {
                     component.plugs.push(Arc::clone(&component_spec.composable));
+                    plug_names.push(dependency_def.name.as_str());
                 }
 
                 all_capabilities.extend(component_spec.capabilities.iter().cloned());
@@ -782,7 +746,15 @@ async fn process_component(
         }
     }
     let composable = Arc::new(component);
-    let component = compose_with(&composable, definition)?;
+    let (bytes, imports) = composable
+        .compose()
+        .map_err(|e| anyhow::anyhow!("Failed composing '{}': {e}", definition.name))?;
+    if !plug_names.is_empty() {
+        tracing::info!(
+            "Composed component '{}' with dependencies {plug_names:?}",
+            definition.name
+        );
+    }
 
     let capability_interfaces: std::collections::HashSet<String> = all_capabilities
         .iter()
@@ -792,12 +764,6 @@ async fn process_component(
 
     // Check for imports not satisfied by capabilities. A capability cannot yet
     // satisfy a named import.
-    let Composable {
-        bytes,
-        imports,
-        exports,
-        ..
-    } = component;
     let unsatisfied: Vec<String> = imports
         .iter()
         .filter(|import| {
@@ -824,7 +790,7 @@ async fn process_component(
         labels: definition.labels.clone(),
         bytes,
         imports,
-        exports,
+        exports: composable.exports.clone(),
         capabilities: all_capabilities.into_iter().collect(),
         dependents: Vec::new(),
         functions,
@@ -883,12 +849,6 @@ fn is_advice_component(exports: &[Export]) -> bool {
                 .starts_with("modulewise:interceptor/advice")
         })
     })
-}
-
-fn is_config_store(import: &Import) -> bool {
-    import
-        .interface_name()
-        .is_some_and(|interface| interface.as_str().starts_with("wasi:config/store"))
 }
 
 #[cfg(test)]
