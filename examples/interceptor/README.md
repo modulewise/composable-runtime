@@ -6,7 +6,7 @@ This example demonstrates an interceptor that wraps a component with cross-cutti
 
 - `wit/package.wit`: WIT interfaces for the greeter and logger worlds
 - `greeter/`: Wasm component that exports a `greet` function
-- `logger/`: Wasm component that exports `modulewise:interceptor/advice` and implements generic logging before and after each invocation
+- `logger/`: Wasm component that exports `composable:interceptor/advice` and implements generic logging before and after each invocation
 - `config.toml`: Component and capability configuration, including the WASI logging adapter that writes to stderr, which the runtime pulls from an OCI registry
 
 ## Building and Running

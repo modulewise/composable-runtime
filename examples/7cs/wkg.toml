@@ -1,2 +1,2 @@
 [overrides]
-"modulewise:interceptor" = { path = "../../crates/interceptor/wit" }
+"composable:interceptor" = { path = "../../components/interceptor/wit" }

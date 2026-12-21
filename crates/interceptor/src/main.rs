@@ -3,7 +3,7 @@ use clap::Parser;
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "waspect")]
+#[command(name = "composable-interceptor")]
 #[command(about = "Generate interceptor components for any target WIT interface")]
 struct Cli {
     /// World whose exports define the interceptor contract

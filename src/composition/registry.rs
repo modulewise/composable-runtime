@@ -846,7 +846,7 @@ fn is_advice_component(exports: &[Export]) -> bool {
         export.interface_name().is_some_and(|interface| {
             interface
                 .as_str()
-                .starts_with("modulewise:interceptor/advice")
+                .starts_with("composable:interceptor/advice")
         })
     })
 }

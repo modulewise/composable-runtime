@@ -9,6 +9,6 @@ world greeter-world {
 }
 
 world logger-world {
-  export modulewise:interceptor/advice@0.1.0;
+  export composable:interceptor/advice@0.1.0;
   import wasi:logging/logging@0.1.0-draft;
 }

@@ -46,6 +46,7 @@ wasm-encoder = "0.264"
 wasmparser = "0.264"
 wasmtime = { version = "51", features = ["component-model-async"] }
 wat = "1.264"
+wit-component = "0.264"
 wit-parser = "0.264"
 
 [dependencies]
@@ -80,7 +81,7 @@ wasmtime = { workspace = true }
 wasmtime-wasi = { version = "51", features = ["p3"] }
 wasmtime-wasi-http = { version = "51", features = ["p3"] }
 wasmtime-wasi-io = "51"
-wit-component = "0.264"
+wit-component.workspace = true
 wit-parser.workspace = true
 
 [dev-dependencies]
@@ -95,6 +96,9 @@ messaging = ["dep:tokio-util"]
 
 [package.metadata.docs.rs]
 all-features = true
+
+[profile.dev.package."*"]
+opt-level = 1
 
 [[bin]]
 name = "composable"

@@ -29,7 +29,7 @@ static-config -p locale=de-DE -o "$OUT_DIR/config.wasm"
 
 # Step 2: Generate interceptor wrapper for the translator interface
 echo "Generating interceptor wrapper..."
-waspect --world capable-translator --wit "$EXAMPLE_DIR/wit/" -o "$OUT_DIR/translator-interceptor.wasm"
+composable-interceptor --world capable-translator --wit "$EXAMPLE_DIR/wit/" -o "$OUT_DIR/translator-interceptor.wasm"
 
 # Step 3: Compose logging advice into the interceptor wrapper
 echo "Composing logging-translator..."
