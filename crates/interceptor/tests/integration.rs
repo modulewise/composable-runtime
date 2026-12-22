@@ -942,11 +942,11 @@ mod protocol_execution {
         imports: { default: trappable },
     });
 
-    // Note: we link `composable:interceptor/advice@0.1.0` directly from host
-    // functions using a minimal mock advice driver so we can test every action
-    // variant (`proceed` with modified args, `accept` with modified return,
-    // `repeat` loop, `skip`, `before::error`, `after::error`, and complex types)
-    // without compiling separate wasm advice crates.
+    // The `composable:interceptor/advice@0.1.0` is linked directly from host
+    // functions using a minimal mock advice driver to enable testing of every
+    // action variant (`proceed` with modified args, `accept` with modified
+    // return, `repeat` loop, `skip`, `before::error`, `after::error`, and
+    // complex types) without compiling separate wasm advice crates.
 
     use composable::interceptor::advice::{AfterAction, BeforeAction, Host, HostInvocation};
     use composable::interceptor::types::{Arg, Value};

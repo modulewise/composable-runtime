@@ -33,7 +33,7 @@ pub fn build(wit: String, world: Option<String>, patterns: Option<&str>) -> Resu
     composable_factory::build(&Interceptor::from_wit_text(wit, world, patterns)?)
 }
 
-/// Create an interceptor component for a WIT world on disk.
+/// Create an interceptor component for a WIT world at a file path.
 ///
 /// - `wit_path`: path to a WIT file or directory (resolving `deps/` if present)
 /// - `world`: world name whose exports define the interceptor contract

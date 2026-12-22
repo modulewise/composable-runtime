@@ -101,8 +101,8 @@ impl ComponentBuilder for Interceptor {
             bail!("No exports found in target world");
         }
 
-        // Mirror the target's exports as both our own exports (drop-in surface)
-        // and our own imports (so each generated body delegates to the target).
+        // Mirror the target's exports as this component's exports and as this
+        // component's imports, so each generated body delegates to the target.
         world.add_exports(target.exports())?;
         world.add_imports(target.exports())?;
 
