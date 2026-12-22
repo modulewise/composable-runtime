@@ -1,0 +1,15 @@
+[package]
+name = "interceptor-factory"
+version = "0.1.0"
+edition = "2024"
+description = "Builds an advice-backed interceptor component over any target component"
+homepage = "https://github.com/modulewise/composable-runtime/tree/main/components/interceptor/interceptor-factory"
+license = "Apache-2.0"
+repository = "https://github.com/modulewise/composable-runtime"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+composable-interceptor = { path = "../../../crates/interceptor", default-features = false }
+wit-bindgen.workspace = true

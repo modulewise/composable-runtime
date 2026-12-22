@@ -1,4 +1,4 @@
-package modulewise:interceptor@0.1.0;
+package composable:interceptor@0.1.0;
 
 interface types {
   /// A value that can be passed to or from advice.

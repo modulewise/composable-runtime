@@ -23,7 +23,7 @@ caller ──▶│ (generated) │     │  component  │
 
 ## The Advice Protocol
 
-The interceptor imports `modulewise:interceptor/advice@0.1.0`. Any advice component implementation can export this interface.
+The interceptor imports `composable:interceptor/advice@0.1.0`. Any advice component implementation can export this interface.
 
 ```wit
 interface advice {
@@ -90,7 +90,7 @@ Primitive types (`bool`, integers, floats, `char`) and strings are fully readabl
 ## CLI
 
 ```
-interceptor --world <world> [--wit <path>] [--match <pattern>]... --output <file>
+composable-interceptor --world <world> [--wit <path>] [--match <pattern>]... --output <file>
 ```
 
 | Flag | Default | Description |
@@ -104,22 +104,22 @@ interceptor --world <world> [--wit <path>] [--match <pattern>]... --output <file
 
 Intercept everything exported by `my-world`:
 ```sh
-interceptor --world my-world --output interceptor.wasm
+composable-interceptor --world my-world --output interceptor.wasm
 ```
 
 Intercept only `say-hello` in the `greeter` interface:
 ```sh
-interceptor --world my-world --match 'modulewise:examples/greeter#say-hello' --output interceptor.wasm
+composable-interceptor --world my-world --match 'modulewise:examples/greeter#say-hello' --output interceptor.wasm
 ```
 
 Intercept all functions in the `greeter` interface, bypass anything else:
 ```sh
-interceptor --world my-world --match 'modulewise:examples/greeter' --output interceptor.wasm
+composable-interceptor --world my-world --match 'modulewise:examples/greeter' --output interceptor.wasm
 ```
 
 Intercept all functions across all interfaces in the `modulewise` namespace:
 ```sh
-interceptor --world my-world --match 'modulewise:*' --output interceptor.wasm
+composable-interceptor --world my-world --match 'modulewise:*' --output interceptor.wasm
 ```
 
 ### Pattern Syntax
@@ -199,10 +199,4 @@ Both functions return validated wasm component bytes ready for composition.
 
 ## How It Works
 
-Given a WIT world, the interceptor generates three core wasm modules and assembles them into a single wasm component:
-
-- **main module**: marshals arguments into the advice protocol, calls `before()` and `after()`, and handles the returned actions
-- **shim module**: provides indirect call stubs so the main module can be instantiated before its real imports are available
-- **fixup module**: patches the shim's table with the real lowered function references at instantiation time
-
-The component imports the target interface(s) and `modulewise:interceptor/advice`, then re-exports the target interface(s) with interception applied. Bypassed functions are aliased. The generated component is a standard wasm component with no special runtime support required. Notice that the run scripts in the examples use [wasmtime](https://github.com/bytecodealliance/wasmtime) directly instead of composable-runtime.
+Given a WIT world or target component, the interceptor uses `composable-factory` to generate a Wasm component that imports the target interface(s) and `composable:interceptor/advice@0.1.0`, and re-exports the target interface(s) with interception applied. Bypassed functions pass straight through to the target. The generated component requires no special runtime support. The run scripts in the examples use [wasmtime](https://github.com/bytecodealliance/wasmtime) directly instead of composable-runtime.

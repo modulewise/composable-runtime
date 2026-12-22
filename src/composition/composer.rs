@@ -27,7 +27,7 @@ pub struct Composable {
 }
 
 impl Composable {
-    /// Compose this component with its plugs, and theirs, in one graph. Each
+    /// Compose this component with its plugs, recursively, in one graph. Each
     /// of a component's imports is satisfied by at most one of its plugs, as
     /// chosen by `select_plug`, and every plug must satisfy at least one. A
     /// plug shared by several components is instantiated once, and identical

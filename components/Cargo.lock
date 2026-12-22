@@ -113,13 +113,24 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 [[package]]
 name = "composable-factory"
 version = "0.7.0"
-source = "git+https://github.com/modulewise/composable-factory?branch=main#b2fc7ffc1087712e3b8d0734b19f7e2d710e1c32"
+source = "git+https://github.com/modulewise/composable-factory?branch=main#4d127b0da128494c31eb7130b73fedaf25ba293a"
 dependencies = [
  "anyhow",
  "indexmap",
  "serde_json",
  "wasm-encoder",
  "wasmparser",
+ "wit-component",
+ "wit-parser",
+]
+
+[[package]]
+name = "composable-interceptor"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "composable-factory",
+ "wasm-encoder",
  "wit-component",
  "wit-parser",
 ]
@@ -187,6 +198,14 @@ dependencies = [
  "hashbrown",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "interceptor-factory"
+version = "0.1.0"
+dependencies = [
+ "composable-interceptor",
+ "wit-bindgen",
 ]
 
 [[package]]

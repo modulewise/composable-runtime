@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "interceptor/interceptor-factory",
     "runtime/function-factory",
 ]
 resolver = "3"

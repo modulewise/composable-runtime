@@ -4,7 +4,7 @@ wit_bindgen::generate!({
     generate_all
 });
 
-use exports::modulewise::interceptor::advice::{
+use exports::composable::interceptor::advice::{
     AfterAction, Arg, BeforeAction, Guest, GuestInvocation, Value,
 };
 
