@@ -6,7 +6,7 @@ mod common;
 async fn test_direct_wasm_file() {
     let client_wasm = common::client_wasm();
 
-    let graph = common::load_graph_and_assert_ok(&[client_wasm.to_path_buf()]);
+    let graph = common::load_graph_and_assert_ok(&[client_wasm.to_path_buf()]).await;
     assert_eq!(graph.nodes().count(), 1);
     let node = graph.nodes().next().unwrap();
 

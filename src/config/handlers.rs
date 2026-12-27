@@ -1,30 +1,51 @@
 use anyhow::Result;
 use std::collections::HashMap;
 
-use super::types::{CategoryClaim, ConfigHandler, Definition, GenericDefinition, PropertyMap};
-use crate::types::{CapabilityDefinition, ComponentDefinition, default_scope};
+use super::types::{
+    CategoryClaim, ConfigHandler, Definition, GenericDefinition, PropertyMap, Selector,
+};
+use crate::types::{
+    CapabilityDefinition, ComponentDefinition, InterceptorDefinition, default_scope,
+};
 
-/// Handles `[component.*]` definitions.
+/// Handles `[component.*]` and `[interceptor.*]` definitions.
 pub struct ComponentConfigHandler;
 
 impl ConfigHandler for ComponentConfigHandler {
     fn claimed_categories(&self) -> Vec<CategoryClaim> {
-        vec![CategoryClaim::all("component")]
+        vec![
+            CategoryClaim::all("component"),
+            CategoryClaim::all("interceptor"),
+        ]
     }
 
     fn claimed_properties(&self) -> HashMap<&str, &[&str]> {
-        HashMap::from([(
-            "component",
-            [
-                "uri",
-                "scope",
-                "imports",
-                "interceptors",
-                "config",
-                "labels",
-            ]
-            .as_slice(),
-        )])
+        HashMap::from([
+            (
+                "component",
+                [
+                    "uri",
+                    "scope",
+                    "imports",
+                    "interceptors",
+                    "config",
+                    "labels",
+                ]
+                .as_slice(),
+            ),
+            (
+                "interceptor",
+                [
+                    "uri",
+                    "target",
+                    "imports",
+                    "precedence",
+                    "config",
+                    "patterns",
+                ]
+                .as_slice(),
+            ),
+        ])
     }
 
     fn handle_definition(&mut self, definition: GenericDefinition) -> Result<Vec<Definition>> {
@@ -33,37 +54,73 @@ impl ConfigHandler for ComponentConfigHandler {
             name,
             mut properties,
         } = definition;
-        if category != "component" {
-            return Err(anyhow::anyhow!(
+        match category.as_str() {
+            "component" => {
+                let ctx = |e: PropertyError| e.with_context("component", &name);
+                let uri = take_required_string(&mut properties, "uri").map_err(ctx)?;
+                let scope = take_optional_string(&mut properties, "scope")
+                    .map_err(ctx)?
+                    .unwrap_or_else(default_scope);
+                let imports = take_string_array(&mut properties, "imports").map_err(ctx)?;
+                let interceptors =
+                    take_string_array(&mut properties, "interceptors").map_err(ctx)?;
+                let config = take_object(&mut properties, "config").map_err(ctx)?;
+                let labels = take_string_map(&mut properties, "labels").map_err(ctx)?;
+
+                if !properties.is_empty() {
+                    let unknown: Vec<_> = properties.keys().collect();
+                    return Err(anyhow::anyhow!(
+                        "Component '{name}' has unknown properties: {unknown:?}"
+                    ));
+                }
+
+                Ok(vec![Definition::Component(ComponentDefinition {
+                    name,
+                    uri,
+                    scope,
+                    imports,
+                    interceptors,
+                    config,
+                    labels,
+                })])
+            }
+            "interceptor" => {
+                let ctx = |e: PropertyError| e.with_context("interceptor", &name);
+                let uri = take_required_string(&mut properties, "uri").map_err(ctx)?;
+                let target = take_required_string(&mut properties, "target").map_err(ctx)?;
+                Selector::parse(&target).map_err(|e| {
+                    anyhow::anyhow!(
+                        "Interceptor '{name}' has invalid target selector '{target}': {e}"
+                    )
+                })?;
+                let imports = take_string_array(&mut properties, "imports").map_err(ctx)?;
+                let precedence = take_optional_i32(&mut properties, "precedence")
+                    .map_err(ctx)?
+                    .unwrap_or(0);
+                let config = take_object(&mut properties, "config").map_err(ctx)?;
+                let patterns = take_string_array(&mut properties, "patterns").map_err(ctx)?;
+
+                if !properties.is_empty() {
+                    let unknown: Vec<_> = properties.keys().collect();
+                    return Err(anyhow::anyhow!(
+                        "Interceptor '{name}' has unknown properties: {unknown:?}"
+                    ));
+                }
+
+                Ok(vec![Definition::Interceptor(InterceptorDefinition {
+                    name,
+                    uri,
+                    target,
+                    imports,
+                    precedence,
+                    config,
+                    patterns,
+                })])
+            }
+            _ => Err(anyhow::anyhow!(
                 "ComponentConfigHandler received unexpected category '{category}'"
-            ));
+            )),
         }
-        let ctx = |e: PropertyError| e.with_context("component", &name);
-        let uri = take_required_string(&mut properties, "uri").map_err(ctx)?;
-        let scope = take_optional_string(&mut properties, "scope")
-            .map_err(ctx)?
-            .unwrap_or_else(default_scope);
-        let imports = take_string_array(&mut properties, "imports").map_err(ctx)?;
-        let interceptors = take_string_array(&mut properties, "interceptors").map_err(ctx)?;
-        let config = take_object(&mut properties, "config").map_err(ctx)?;
-        let labels = take_string_map(&mut properties, "labels").map_err(ctx)?;
-
-        if !properties.is_empty() {
-            let unknown: Vec<_> = properties.keys().collect();
-            return Err(anyhow::anyhow!(
-                "Component '{name}' has unknown properties: {unknown:?}"
-            ));
-        }
-
-        Ok(vec![Definition::Component(ComponentDefinition {
-            name,
-            uri,
-            scope,
-            imports,
-            interceptors,
-            config,
-            labels,
-        })])
     }
 }
 
@@ -76,7 +133,7 @@ impl ConfigHandler for CapabilityConfigHandler {
     }
 
     fn claimed_properties(&self) -> HashMap<&str, &[&str]> {
-        HashMap::from([("capability", ["type", "scope"].as_slice())])
+        HashMap::from([("capability", ["type", "scope", "labels"].as_slice())])
     }
 
     fn accepts_unclaimed_properties(&self, category: &str) -> bool {
@@ -102,6 +159,7 @@ impl ConfigHandler for CapabilityConfigHandler {
         let scope = take_optional_string(&mut properties, "scope")
             .map_err(ctx)?
             .unwrap_or_else(default_scope);
+        let labels = take_string_map(&mut properties, "labels").map_err(ctx)?;
 
         // Remaining properties are the capability's direct configuration
         let remaining: HashMap<String, serde_json::Value> = properties.into_iter().collect();
@@ -110,6 +168,7 @@ impl ConfigHandler for CapabilityConfigHandler {
             name,
             kind,
             scope,
+            labels,
             properties: remaining,
         })])
     }
@@ -268,6 +327,31 @@ fn take_optional_string(
         Some(got) => Err(PropertyError::TypeMismatch {
             key: key.into(),
             expected: "a string",
+            got,
+        }),
+        None => Ok(None),
+    }
+}
+
+fn take_optional_i32(
+    properties: &mut PropertyMap,
+    key: &str,
+) -> Result<Option<i32>, PropertyError> {
+    match properties.remove(key) {
+        Some(serde_json::Value::Number(n)) => {
+            if let Some(i) = n.as_i64().and_then(|v| i32::try_from(v).ok()) {
+                Ok(Some(i))
+            } else {
+                Err(PropertyError::TypeMismatch {
+                    key: key.into(),
+                    expected: "a 32-bit integer",
+                    got: serde_json::Value::Number(n),
+                })
+            }
+        }
+        Some(got) => Err(PropertyError::TypeMismatch {
+            key: key.into(),
+            expected: "an integer",
             got,
         }),
         None => Ok(None),
@@ -488,5 +572,83 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert_eq!(error, "function 'greet': 'world' must be a string, got 1");
+    }
+
+    #[test]
+    fn interceptor_definition_parses_all_fields() {
+        let serde_json::Value::Object(props) = json!({
+            "uri": "otel.wasm",
+            "target": "exports contains composable:tools/tool",
+            "imports": ["otel", "clocks"],
+            "precedence": 50,
+            "config": { "key": "value" },
+            "patterns": ["a.*", "b.*"],
+        }) else {
+            unreachable!()
+        };
+        let defs = ComponentConfigHandler
+            .handle_definition(GenericDefinition {
+                category: "interceptor".to_string(),
+                name: "tool-otel".to_string(),
+                properties: props.into_iter().collect(),
+            })
+            .unwrap();
+        assert_eq!(defs.len(), 1);
+        let Definition::Interceptor(ic) = &defs[0] else {
+            panic!("expected Interceptor");
+        };
+        assert_eq!(ic.name, "tool-otel");
+        assert_eq!(ic.uri, "otel.wasm");
+        assert_eq!(ic.target, "exports contains composable:tools/tool");
+        assert_eq!(ic.imports, ["otel", "clocks"]);
+        assert_eq!(ic.precedence, 50);
+        assert_eq!(ic.config.get("key"), Some(&json!("value")));
+        assert_eq!(ic.patterns, ["a.*", "b.*"]);
+    }
+
+    #[test]
+    fn interceptor_invalid_target_selector_fails() {
+        let serde_json::Value::Object(props) = json!({
+            "uri": "otel.wasm",
+            "target": "",
+        }) else {
+            unreachable!()
+        };
+        let err = ComponentConfigHandler
+            .handle_definition(GenericDefinition {
+                category: "interceptor".to_string(),
+                name: "bad".to_string(),
+                properties: props.into_iter().collect(),
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invalid target selector"), "{err}");
+    }
+
+    #[test]
+    fn capability_claims_labels_without_forwarding_to_properties() {
+        let serde_json::Value::Object(props) = json!({
+            "type": "wasi:http",
+            "labels": { "tier": "outbound" },
+            "h2c-for-grpc": true,
+        }) else {
+            unreachable!()
+        };
+        let defs = CapabilityConfigHandler
+            .handle_definition(GenericDefinition {
+                category: "capability".to_string(),
+                name: "http".to_string(),
+                properties: props.into_iter().collect(),
+            })
+            .unwrap();
+        let Definition::Capability(cap) = &defs[0] else {
+            panic!("expected Capability");
+        };
+        assert_eq!(
+            cap.labels,
+            HashMap::from([("tier".to_string(), "outbound".to_string())])
+        );
+        assert!(!cap.properties.contains_key("labels"));
+        assert_eq!(cap.properties.get("h2c-for-grpc"), Some(&json!(true)));
     }
 }

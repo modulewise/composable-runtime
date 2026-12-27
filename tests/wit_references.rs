@@ -1,11 +1,12 @@
 mod common;
-use composable_runtime::ComponentGraph;
+use composable_runtime::{ComponentGraph, Runtime};
 
-fn build_graph(toml_content: &str) -> anyhow::Result<ComponentGraph> {
+async fn build_graph(toml_content: &str) -> anyhow::Result<ComponentGraph> {
     let toml_file = common::create_toml_test_file(toml_content);
-    ComponentGraph::builder()
+    Runtime::builder()
         .from_path(toml_file.to_path_buf())
-        .build()
+        .build_graph()
+        .await
 }
 
 // Unconnected components build in reverse alphabetical order, which would put
@@ -27,7 +28,7 @@ async fn component_is_built_before_a_component_that_references_it() {
         client_wasm.display()
     );
     let toml_file = common::create_toml_test_file(&toml_content);
-    let graph = common::load_graph_and_assert_ok(&[toml_file.to_path_buf()]);
+    let graph = common::load_graph_and_assert_ok(&[toml_file.to_path_buf()]).await;
 
     let order = graph.get_build_order();
     let position = |name: &str| {
@@ -49,8 +50,8 @@ async fn component_is_built_before_a_component_that_references_it() {
     );
 }
 
-#[test]
-fn an_undefined_component_is_rejected() {
+#[tokio::test]
+async fn an_undefined_component_is_rejected() {
     let configurable_wasm = common::configurable_wasm();
     let err = build_graph(&format!(
         r#"
@@ -60,12 +61,13 @@ fn an_undefined_component_is_rejected() {
         "#,
         configurable_wasm.display()
     ))
+    .await
     .expect_err("undefined component must be rejected");
     assert!(err.to_string().contains("missing"), "{err}");
 }
 
-#[test]
-fn wit_reference_in_capability_is_rejected() {
+#[tokio::test]
+async fn wit_reference_in_capability_is_rejected() {
     let client_wasm = common::client_wasm();
     let err = build_graph(&format!(
         r#"
@@ -78,6 +80,7 @@ fn wit_reference_in_capability_is_rejected() {
         "#,
         client_wasm.display()
     ))
+    .await
     .expect_err("capability with wit reference must be rejected");
     assert!(
         err.to_string().contains("only valid in component config"),
@@ -85,8 +88,8 @@ fn wit_reference_in_capability_is_rejected() {
     );
 }
 
-#[test]
-fn self_reference_is_rejected() {
+#[tokio::test]
+async fn self_reference_is_rejected() {
     let configurable_wasm = common::configurable_wasm();
     let err = build_graph(&format!(
         r#"
@@ -96,12 +99,13 @@ fn self_reference_is_rejected() {
         "#,
         configurable_wasm.display()
     ))
+    .await
     .expect_err("self-reference must be rejected");
     assert!(err.to_string().contains("Circular dependency"), "{err}");
 }
 
-#[test]
-fn circular_reference_is_rejected() {
+#[tokio::test]
+async fn circular_reference_is_rejected() {
     let configurable_wasm = common::configurable_wasm();
     let err = build_graph(&format!(
         r#"
@@ -115,14 +119,15 @@ fn circular_reference_is_rejected() {
         configurable_wasm.display(),
         configurable_wasm.display()
     ))
+    .await
     .expect_err("circular reference must be rejected");
     assert!(err.to_string().contains("Circular dependency"), "{err}");
 }
 
 // The interceptor's config is on the clone that wraps `service` and takes its
 // name. Without the `${wit(...)}` edge, `schema` would build after that clone.
-#[test]
-fn component_is_built_before_an_interceptor_that_references_it() {
+#[tokio::test]
+async fn component_is_built_before_an_interceptor_that_references_it() {
     let client_wasm = common::client_wasm();
     let interceptor_wasm = common::interceptor_wasm();
     let graph = build_graph(&format!(
@@ -142,6 +147,7 @@ fn component_is_built_before_an_interceptor_that_references_it() {
         interceptor_wasm.display(),
         client_wasm.display()
     ))
+    .await
     .expect("graph");
 
     let order = graph.get_build_order();

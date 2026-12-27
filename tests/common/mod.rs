@@ -1,6 +1,5 @@
 #![allow(dead_code)]
 
-use composable_runtime::ComponentGraph;
 use composable_runtime::composition::graph::Node;
 use composable_runtime::composition::registry::{
     BootstrapRegistry, CapabilityRegistry, ComponentRegistry, build_capability_registry,
@@ -8,6 +7,7 @@ use composable_runtime::composition::registry::{
 };
 use composable_runtime::composition::resolver::Resolvers;
 use composable_runtime::types::{CapabilityDefinition, ComponentDefinition};
+use composable_runtime::{ComponentGraph, Runtime};
 use std::collections::HashMap;
 use std::io::Write;
 use std::ops::Deref;
@@ -143,8 +143,14 @@ pub async fn build_registries_and_assert_ok(
         build_capability_registry(graph, HashMap::new()).expect("build_capability_registry failed");
     let bootstrap_registry = BootstrapRegistry::default();
     let resolvers = Resolvers::new(HashMap::new());
-    let result =
-        build_components(graph, &resolvers, &bootstrap_registry, &capability_registry).await;
+    let result = build_components(
+        graph,
+        &resolvers,
+        &bootstrap_registry,
+        &capability_registry,
+        &Default::default(),
+    )
+    .await;
     assert!(
         result.is_ok(),
         "build_components failed with: {:?}",
@@ -153,11 +159,11 @@ pub async fn build_registries_and_assert_ok(
     (bootstrap_registry.seal(), capability_registry)
 }
 
-pub fn load_graph_and_assert_ok(paths: &[PathBuf]) -> ComponentGraph {
-    let graph_result = ComponentGraph::builder().from_paths(paths).build();
+pub async fn load_graph_and_assert_ok(paths: &[PathBuf]) -> ComponentGraph {
+    let graph_result = Runtime::builder().from_paths(paths).build_graph().await;
     assert!(
         graph_result.is_ok(),
-        "ComponentGraph::builder().build() failed with: {:?}",
+        "Runtime::builder().build_graph() failed with: {:?}",
         graph_result.err()
     );
     graph_result.unwrap()

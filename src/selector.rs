@@ -86,12 +86,31 @@ impl Condition {
 }
 
 // List values are bracketed: "[a,b,c]". Scalars have no brackets.
+// For list elements, an unversioned WIT interface needle (`ns:pkg/iface`)
+// matches any version of that interface (`ns:pkg/iface@version`), while a
+// versioned needle (`ns:pkg/iface@version`) requires an exact match.
 fn contains_match(value: &str, needle: &str) -> bool {
     if let Some(inner) = value.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        inner.split(',').any(|elem| elem == needle)
+        inner
+            .split(',')
+            .any(|elem| list_element_matches(elem, needle))
     } else {
         value.contains(needle)
     }
+}
+
+fn list_element_matches(elem: &str, needle: &str) -> bool {
+    if elem == needle {
+        return true;
+    }
+    if !needle.contains('@')
+        && needle.contains(':')
+        && needle.contains('/')
+        && let Some((base, _version)) = elem.split_once('@')
+    {
+        return base == needle;
+    }
+    false
 }
 
 // Split on commas that are not inside parentheses (to preserve `in (a,b,c)`).

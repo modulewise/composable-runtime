@@ -25,7 +25,7 @@ async fn test_imports_and_scope() {
     );
 
     let toml_file = common::create_toml_test_file(&toml_content);
-    let graph = common::load_graph_and_assert_ok(&[toml_file.to_path_buf()]);
+    let graph = common::load_graph_and_assert_ok(&[toml_file.to_path_buf()]).await;
 
     let infra_def = common::get_capability_definition(&graph, "infra");
     assert_eq!(infra_def.kind, "wasi:io-p2");

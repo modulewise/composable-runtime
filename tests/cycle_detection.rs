@@ -1,9 +1,9 @@
 mod common;
-use composable_runtime::ComponentGraph;
+use composable_runtime::Runtime;
 
-#[test]
+#[tokio::test]
 #[should_panic(expected = "Circular dependency detected")]
-fn test_circular_dependency() {
+async fn test_circular_dependency() {
     let simple_component = "(component)";
     let a_wasm = common::create_wasm_test_file(simple_component);
     let b_wasm = common::create_wasm_test_file(simple_component);
@@ -23,8 +23,9 @@ fn test_circular_dependency() {
     );
 
     let toml_file = common::create_toml_test_file(&toml_content);
-    ComponentGraph::builder()
+    Runtime::builder()
         .from_path(toml_file.to_path_buf())
-        .build()
+        .build_graph()
+        .await
         .unwrap();
 }

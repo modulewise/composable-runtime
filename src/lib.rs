@@ -4,7 +4,7 @@
 //! Supports composition, config, and capability management.
 
 pub use component::ComponentInstance;
-pub use composition::graph::{ComponentGraph, GraphBuilder};
+pub use composition::graph::ComponentGraph;
 pub use composition::registry::{CapabilityStateHasData, HostCapability, HostCapabilityFactory};
 pub use config::types::{
     CategoryClaim, Condition, ConfigHandler, Definition, DefinitionLoader, GenericDefinition,
@@ -22,8 +22,8 @@ pub use runtime::{Runtime, RuntimeBuilder};
 pub use service::Service;
 pub use types::{
     CapabilityDefinition, Component, ComponentDefinition, ComponentError, ComponentMetadata,
-    ComponentResource, ComponentState, Export, Function, FunctionParam, Import, Interface,
-    InterfaceName, PROPAGATED_HEADERS, Val,
+    ComponentResource, ComponentState, Export, Function, FunctionParam, Import,
+    InterceptorDefinition, Interface, InterfaceName, PROPAGATED_HEADERS, Val,
 };
 
 // exposed for testing, hidden from docs

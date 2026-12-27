@@ -1,9 +1,22 @@
 use anyhow::Result;
 use serde_json::json;
 use std::collections::HashMap;
+use std::sync::Arc;
 use wit_parser::{Resolve, Type};
 
 use crate::types::{Export, Function, FunctionParam, Import, Interface, InterfaceName};
+
+/// A component's bytes parsed once, retaining its imports, exports, functions,
+/// and decoded WIT so `${wit(...)}` does not re-decode the component.
+#[derive(Debug, Clone)]
+pub(crate) struct ParsedComponent {
+    pub(crate) bytes: Arc<[u8]>,
+    pub(crate) metadata: PackageMetadata,
+    pub(crate) imports: Vec<Import>,
+    pub(crate) exports: Vec<Export>,
+    pub(crate) functions: HashMap<String, Function>,
+    pub(crate) wit: Option<String>,
+}
 
 /// Extract the WIT from a component's bytes.
 pub(crate) fn extract_wit(component_bytes: &[u8]) -> Result<String> {
@@ -12,6 +25,10 @@ pub(crate) fn extract_wit(component_bytes: &[u8]) -> Result<String> {
     else {
         anyhow::bail!("expected a component, found a WIT package");
     };
+    print_world_wit(&resolve, world)
+}
+
+fn print_world_wit(resolve: &Resolve, world: wit_parser::WorldId) -> Result<String> {
     let package = resolve.worlds[world]
         .package
         .ok_or_else(|| anyhow::anyhow!("the component's world has no package"))?;
@@ -22,7 +39,7 @@ pub(crate) fn extract_wit(component_bytes: &[u8]) -> Result<String> {
         .filter(|id| *id != package)
         .collect();
     let mut printer = wit_component::WitPrinter::default();
-    printer.print(&resolve, package, &nested)?;
+    printer.print(resolve, package, &nested)?;
     Ok(printer.output.to_string())
 }
 
@@ -35,7 +52,32 @@ pub struct PackageMetadata {
 pub struct Parser;
 
 impl Parser {
+    /// Parse a component once, retaining its bytes, metadata, imports, exports,
+    /// functions, and extracted WIT.
+    pub(crate) fn parse_component(bytes: Arc<[u8]>) -> Result<ParsedComponent> {
+        let decoded = wit_parser::decoding::decode(&bytes)?;
+        let wit = match &decoded {
+            wit_parser::decoding::DecodedWasm::Component(resolve, world)
+                if resolve.worlds[*world].package.is_some() =>
+            {
+                Some(print_world_wit(resolve, *world)?)
+            }
+            _ => None,
+        };
+        let (metadata, imports, exports, functions) = Self::parse_resolve(decoded.resolve())?;
+        Ok(ParsedComponent {
+            bytes,
+            metadata,
+            imports,
+            exports,
+            functions,
+            wit,
+        })
+    }
+
     /// Parse component and return imports, exports, and functions
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
     pub fn parse(
         component_bytes: &[u8],
     ) -> Result<(
@@ -45,8 +87,18 @@ impl Parser {
         HashMap<String, Function>,
     )> {
         let decoded = wit_parser::decoding::decode(component_bytes)?;
-        let resolve = decoded.resolve().clone();
+        Self::parse_resolve(decoded.resolve())
+    }
 
+    #[allow(clippy::type_complexity)]
+    fn parse_resolve(
+        resolve: &Resolve,
+    ) -> Result<(
+        PackageMetadata,
+        Vec<Import>,
+        Vec<Export>,
+        HashMap<String, Function>,
+    )> {
         if resolve.worlds.len() != 1 {
             return Err(anyhow::anyhow!("Expected exactly one world in component"));
         }
@@ -78,13 +130,13 @@ impl Parser {
                     let has_resource = interface
                         .types
                         .values()
-                        .any(|ty| Self::is_resource(&resolve, *ty));
+                        .any(|ty| Self::is_resource(resolve, *ty));
                     if interface.functions.is_empty() && !has_resource {
                         continue;
                     }
                     imports.push(Import {
                         name: resolve.name_world_key(key),
-                        interface: Some(Self::interface(&resolve, *id)?),
+                        interface: Some(Self::interface(resolve, *id)?),
                     });
                 }
                 wit_parser::WorldItem::Function(_) => imports.push(Import {
@@ -103,10 +155,10 @@ impl Parser {
                 wit_parser::WorldItem::Interface { id, .. } => {
                     let export = Export {
                         name: resolve.name_world_key(key),
-                        interface: Some(Self::interface(&resolve, *id)?),
+                        interface: Some(Self::interface(resolve, *id)?),
                     };
                     for func in resolve.interfaces[*id].functions.values() {
-                        functions.push(Self::parse_function(func, &export, &resolve)?);
+                        functions.push(Self::parse_function(func, &export, resolve)?);
                     }
                     exports.push(export);
                 }
@@ -115,7 +167,7 @@ impl Parser {
                         name: resolve.name_world_key(key),
                         interface: None,
                     };
-                    functions.push(Self::parse_function(func, &export, &resolve)?);
+                    functions.push(Self::parse_function(func, &export, resolve)?);
                     exports.push(export);
                 }
                 wit_parser::WorldItem::Type { .. } => {}
