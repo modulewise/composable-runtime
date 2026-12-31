@@ -614,7 +614,7 @@ fn parse_semver(version: &str) -> Option<(u32, u32, u32)> {
 }
 
 /// Turn a definition and its already-parsed bytes into a spec by composing
-// with config and dependencies, then checking that every import is satisfied.
+/// with config and dependencies, then checking that every import is satisfied.
 pub(crate) fn compose_parsed_component(
     parsed: &ParsedComponent,
     definition: &ComponentDefinition,

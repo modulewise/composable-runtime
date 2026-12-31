@@ -608,6 +608,11 @@ impl<'a> Materializer<'a> {
         factory_name: &str,
         label: &str,
     ) -> Result<Option<(Arc<ParsedComponent>, usize)>> {
+        if self.cap_map.contains_key(factory_name)
+            || self.intercepted_caps.contains_key(factory_name)
+        {
+            bail!("{label}: factory '{factory_name}' is a capability, not a component");
+        }
         let Some(depth) = self.ready_factory_depth(factory_name) else {
             return Ok(None);
         };
