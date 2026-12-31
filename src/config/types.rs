@@ -2,7 +2,7 @@ use anyhow::Result;
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::types::{CapabilityDefinition, ComponentDefinition};
+use crate::types::{CapabilityDefinition, ComponentDefinition, InterceptorDefinition};
 
 /// Source-agnostic property map with JSON values.
 pub type PropertyMap = HashMap<String, serde_json::Value>;
@@ -23,6 +23,7 @@ pub struct GenericDefinition {
 pub enum Definition {
     Component(ComponentDefinition),
     Capability(CapabilityDefinition),
+    Interceptor(InterceptorDefinition),
     /// Dispatched to the handler that claims its category.
     Generic(GenericDefinition),
 }
@@ -279,5 +280,33 @@ mod tests {
         assert!(s.matches(&props(&[("labels.domain", "payments")])));
         assert!(s.matches(&props(&[("labels.domain", "inventory")])));
         assert!(!s.matches(&props(&[("labels.domain", "shipping")])));
+    }
+
+    #[test]
+    fn match_contains_interface_without_version() {
+        let s = Selector::parse("exports contains composable:tools/tool").unwrap();
+        assert!(s.matches(&props(&[("exports", "[composable:tools/tool@0.2.0]")])));
+        assert!(s.matches(&props(&[(
+            "exports",
+            "[wasi:http/types@0.3.0,composable:tools/tool@0.3.0-rc.1]"
+        )])));
+        assert!(s.matches(&props(&[("exports", "[composable:tools/tool]")])));
+        // Must not match a different interface with the same prefix.
+        assert!(!s.matches(&props(&[("exports", "[composable:tools/toolset@0.2.0]")])));
+    }
+
+    #[test]
+    fn match_contains_interface_with_exact_version() {
+        let s = Selector::parse("exports contains composable:tools/tool@0.2.0").unwrap();
+        assert!(s.matches(&props(&[("exports", "[composable:tools/tool@0.2.0]")])));
+        assert!(!s.matches(&props(&[("exports", "[composable:tools/tool@0.3.0]")])));
+        assert!(!s.matches(&props(&[("exports", "[composable:tools/tool]")])));
+    }
+
+    #[test]
+    fn match_notcontains_interface_without_version() {
+        let s = Selector::parse("exports notcontains composable:tools/tool").unwrap();
+        assert!(!s.matches(&props(&[("exports", "[composable:tools/tool@0.2.0]")])));
+        assert!(s.matches(&props(&[("exports", "[composable:tools/toolset@0.2.0]")])));
     }
 }

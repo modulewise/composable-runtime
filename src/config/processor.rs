@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use super::handlers::{CapabilityConfigHandler, ComponentConfigHandler, FunctionConfigHandler};
 use super::types::{ConfigHandler, Definition, DefinitionLoader, GenericDefinition, PropertyMap};
-use crate::types::{CapabilityDefinition, ComponentDefinition};
+use crate::types::{CapabilityDefinition, ComponentDefinition, InterceptorDefinition};
 
 /// Maximum number of handler-produced definitions that can be chained.
 const MAX_DEPTH: usize = 8;
@@ -34,7 +34,11 @@ impl ConfigProcessor {
     pub fn process(
         mut self,
         paths: &[PathBuf],
-    ) -> Result<(Vec<ComponentDefinition>, Vec<CapabilityDefinition>)> {
+    ) -> Result<(
+        Vec<ComponentDefinition>,
+        Vec<CapabilityDefinition>,
+        Vec<InterceptorDefinition>,
+    )> {
         // Route paths to loaders
         for path in paths {
             let mut claimed_by = Vec::new();
@@ -76,20 +80,37 @@ impl ConfigProcessor {
         all_handlers.push(Box::new(FunctionConfigHandler::default()));
         all_handlers.extend(self.handlers);
 
-        let (mut component_definitions, mut capability_definitions) =
+        let (mut component_definitions, mut capability_definitions, mut interceptor_definitions) =
             dispatch(definitions, &mut all_handlers)?;
 
         // Resolve placeholders
         resolve_placeholders_in_components(&mut component_definitions)?;
         resolve_placeholders_in_capabilities(&mut capability_definitions)?;
+        resolve_placeholders_in_interceptors(&mut interceptor_definitions)?;
 
         // Cross-definition validation
         validate_scopes(&component_definitions, &capability_definitions)?;
-        validate_names(&component_definitions, &capability_definitions)?;
-        validate_imports(&component_definitions, &capability_definitions)?;
-        validate_wit_references(&component_definitions, &capability_definitions)?;
+        validate_names(
+            &component_definitions,
+            &capability_definitions,
+            &interceptor_definitions,
+        )?;
+        validate_imports(
+            &component_definitions,
+            &capability_definitions,
+            &interceptor_definitions,
+        )?;
+        validate_wit_references(
+            &component_definitions,
+            &capability_definitions,
+            &interceptor_definitions,
+        )?;
 
-        Ok((component_definitions, capability_definitions))
+        Ok((
+            component_definitions,
+            capability_definitions,
+            interceptor_definitions,
+        ))
     }
 }
 
@@ -114,7 +135,11 @@ struct Queued {
 fn dispatch(
     definitions: Vec<GenericDefinition>,
     handlers: &mut [Box<dyn ConfigHandler + '_>],
-) -> Result<(Vec<ComponentDefinition>, Vec<CapabilityDefinition>)> {
+) -> Result<(
+    Vec<ComponentDefinition>,
+    Vec<CapabilityDefinition>,
+    Vec<InterceptorDefinition>,
+)> {
     // Build category => list of claims (handler index + optional selector).
     // Validate: if any claim on a category has no selector, it must be the only claim.
     let mut category_claims: HashMap<String, Vec<RegisteredClaim>> = HashMap::new();
@@ -191,6 +216,7 @@ fn dispatch(
 
     let mut components = Vec::new();
     let mut capabilities = Vec::new();
+    let mut interceptors = Vec::new();
     let mut queue: VecDeque<Queued> = definitions
         .into_iter()
         .map(|definition| Queued {
@@ -251,6 +277,7 @@ fn dispatch(
             match produced_definition {
                 Definition::Component(def) => components.push(def),
                 Definition::Capability(def) => capabilities.push(def),
+                Definition::Interceptor(def) => interceptors.push(def),
                 Definition::Generic(definition) => {
                     let mut chain = vec![label.clone()];
                     chain.extend(origin.iter().cloned());
@@ -271,7 +298,7 @@ fn dispatch(
         }
     }
 
-    Ok((components, capabilities))
+    Ok((components, capabilities, interceptors))
 }
 
 // Formatted origin string for a definition produced by handlers. The closest
@@ -394,6 +421,13 @@ fn resolve_placeholders_in_components(definitions: &mut [ComponentDefinition]) -
 fn resolve_placeholders_in_capabilities(definitions: &mut [CapabilityDefinition]) -> Result<()> {
     for def in definitions {
         resolve_placeholders_in_map(&mut def.properties)?;
+    }
+    Ok(())
+}
+
+fn resolve_placeholders_in_interceptors(definitions: &mut [InterceptorDefinition]) -> Result<()> {
+    for def in definitions {
+        resolve_placeholders_in_map(&mut def.config)?;
     }
     Ok(())
 }
@@ -528,6 +562,7 @@ fn validate_scopes(
 fn validate_names(
     components: &[ComponentDefinition],
     capabilities: &[CapabilityDefinition],
+    interceptors: &[InterceptorDefinition],
 ) -> Result<()> {
     let mut all_names = HashSet::new();
     for def in capabilities {
@@ -537,6 +572,12 @@ fn validate_names(
         }
     }
     for def in components {
+        validate_name_chars(&def.name)?;
+        if !all_names.insert(&def.name) {
+            return Err(anyhow::anyhow!("Duplicate definition name: '{}'", def.name));
+        }
+    }
+    for def in interceptors {
         validate_name_chars(&def.name)?;
         if !all_names.insert(&def.name) {
             return Err(anyhow::anyhow!("Duplicate definition name: '{}'", def.name));
@@ -571,6 +612,7 @@ fn validate_name_chars(name: &str) -> Result<()> {
 fn validate_wit_references(
     components: &[ComponentDefinition],
     capabilities: &[CapabilityDefinition],
+    interceptors: &[InterceptorDefinition],
 ) -> Result<()> {
     // Capabilities are built before components.
     for def in capabilities {
@@ -595,12 +637,25 @@ fn validate_wit_references(
             }
         }
     }
+    for def in interceptors {
+        for name in wit_references(&def.config) {
+            validate_name_chars(name)
+                .map_err(|e| anyhow::anyhow!("Invalid ${{wit(...)}} in '{}': {e}", def.name))?;
+            if !component_names.contains(name) {
+                return Err(anyhow::anyhow!(
+                    "Interceptor '{}' uses ${{wit({name})}}, but no component '{name}' is defined",
+                    def.name
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
 fn validate_imports(
     components: &[ComponentDefinition],
     capabilities: &[CapabilityDefinition],
+    interceptors: &[InterceptorDefinition],
 ) -> Result<()> {
     let all_names: HashSet<&str> = components
         .iter()
@@ -615,6 +670,19 @@ fn validate_imports(
             if !all_names.contains(import_name.as_str()) {
                 return Err(anyhow::anyhow!(
                     "Component '{}' imports undefined definition '{}'",
+                    def.name,
+                    import_name
+                ));
+            }
+        }
+    }
+    for def in interceptors {
+        for import_name in &def.imports {
+            validate_name_chars(import_name)
+                .map_err(|e| anyhow::anyhow!("Invalid import for '{}': {e}", def.name))?;
+            if !all_names.contains(import_name.as_str()) {
+                return Err(anyhow::anyhow!(
+                    "Interceptor '{}' imports undefined definition '{}'",
                     def.name,
                     import_name
                 ));
@@ -706,7 +774,11 @@ mod tests {
     fn process(
         definitions: Vec<GenericDefinition>,
         handler: Box<dyn ConfigHandler>,
-    ) -> Result<(Vec<ComponentDefinition>, Vec<CapabilityDefinition>)> {
+    ) -> Result<(
+        Vec<ComponentDefinition>,
+        Vec<CapabilityDefinition>,
+        Vec<InterceptorDefinition>,
+    )> {
         let mut processor = ConfigProcessor::new();
         processor.add_loader(Box::new(Fixed(definitions)));
         processor.add_handler(handler);
@@ -715,7 +787,7 @@ mod tests {
 
     #[test]
     fn generic_definitions_are_dispatched_until_only_components_remain() {
-        let (components, _) = process(
+        let (components, _, _) = process(
             vec![
                 generic("widget", "first", json!({})),
                 generic("widget", "second", json!({})),

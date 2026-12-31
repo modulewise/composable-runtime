@@ -18,7 +18,28 @@ pub struct CapabilityDefinition {
     pub name: String,
     pub kind: String,
     pub scope: String,
+    pub labels: HashMap<String, String>,
     pub properties: HashMap<String, serde_json::Value>,
+}
+
+impl CapabilityDefinition {
+    /// Flatten capability metadata and its provided interfaces into a map for
+    /// selector evaluation (`name`, `type`, `exports`, and `labels.<key>`).
+    pub fn to_selectable(&self, interfaces: &[String]) -> HashMap<String, Option<String>> {
+        let mut map = HashMap::new();
+        map.insert("name".to_string(), Some(self.name.clone()));
+        map.insert("type".to_string(), Some(self.kind.clone()));
+        if !interfaces.is_empty() {
+            map.insert(
+                "exports".to_string(),
+                Some(format!("[{}]", interfaces.join(","))),
+            );
+        }
+        for (k, v) in &self.labels {
+            map.insert(format!("labels.{k}"), Some(v.clone()));
+        }
+        map
+    }
 }
 
 /// Component definition.
@@ -31,6 +52,18 @@ pub struct ComponentDefinition {
     pub interceptors: Vec<String>,
     pub config: HashMap<String, serde_json::Value>,
     pub labels: HashMap<String, String>,
+}
+
+/// Interceptor definition (`[interceptor.*]`).
+#[derive(Debug, Clone)]
+pub struct InterceptorDefinition {
+    pub name: String,
+    pub uri: String,
+    pub target: String,
+    pub imports: Vec<String>,
+    pub precedence: i32,
+    pub config: HashMap<String, serde_json::Value>,
+    pub patterns: Vec<String>,
 }
 
 /// Per-store `wasi:http` hooks, configured from the `wasi:http` capability

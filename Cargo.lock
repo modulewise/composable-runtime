@@ -491,7 +491,6 @@ dependencies = [
  "bytes",
  "clap",
  "componentized-static-config",
- "composable-interceptor",
  "etcetera",
  "http",
  "http-body",

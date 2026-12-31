@@ -117,7 +117,7 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Command::Graph { definitions, dot } => {
-            let graph = build_graph(&definitions)?;
+            let graph = build_graph(&definitions).await?;
             if dot {
                 graph.write_dot_file("graph.dot")?;
                 println!("Graph exported to graph.dot");
@@ -190,9 +190,12 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn build_graph(definitions: &[PathBuf]) -> Result<ComponentGraph> {
+async fn build_graph(definitions: &[PathBuf]) -> Result<ComponentGraph> {
     tracing::info!("Loading definitions from: {definitions:?}");
-    ComponentGraph::builder().from_paths(definitions).build()
+    Runtime::builder()
+        .from_paths(definitions)
+        .build_graph()
+        .await
 }
 
 async fn run_invoke(

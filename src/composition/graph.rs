@@ -3,10 +3,8 @@ use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::EdgeRef;
 use std::collections::HashMap;
 use std::ops::{Index, IndexMut};
-use std::path::PathBuf;
 
-use crate::config::loaders::{TomlLoader, WasmLoader};
-use crate::config::processor::{ConfigProcessor, wit_references};
+use crate::config::processor::wit_references;
 use crate::types::{CapabilityDefinition, ComponentDefinition};
 
 /// Directed graph of component and capability definitions
@@ -17,16 +15,14 @@ pub struct ComponentGraph {
 }
 
 impl ComponentGraph {
-    /// Create a new GraphBuilder.
-    pub fn builder() -> GraphBuilder {
-        GraphBuilder::new()
-    }
-
-    /// Create a graph where each component and capability is a node
-    /// and each dependency or interceptor relationship is an edge.
+    /// Create a graph from materialized definitions where all
+    /// `[component].interceptors` and `[interceptor.*]` chains (on both
+    /// components and capabilities) have already been expanded into concrete
+    /// definitions and explicit `interceptor_edges` `(inner, outer, position)`.
     pub(crate) fn build(
         component_definitions: &[ComponentDefinition],
         capability_definitions: &[CapabilityDefinition],
+        interceptor_edges: &[(String, String, i32)],
     ) -> Result<Self> {
         let mut graph = DiGraph::<Node, Edge>::new();
         let mut node_map = HashMap::<String, NodeIndex>::new();
@@ -36,107 +32,23 @@ impl ComponentGraph {
             node_map.insert(definition.name.clone(), index);
         }
 
-        // Determine which components are used only as interceptor templates.
-        // These don't get their own graph node — only synthetic clones do.
-        let interceptor_names: std::collections::HashSet<&str> = component_definitions
-            .iter()
-            .flat_map(|d| d.interceptors.iter().map(|s| s.as_str()))
-            .collect();
-        let imported_names: std::collections::HashSet<&str> = component_definitions
-            .iter()
-            .flat_map(|d| d.imports.iter().map(|s| s.as_str()))
-            .collect();
-
         for definition in component_definitions {
-            let is_template_only = interceptor_names.contains(definition.name.as_str())
-                && !imported_names.contains(definition.name.as_str());
-            if is_template_only {
-                continue;
-            }
             let index = graph.add_node(Node::Component(definition.clone()));
             node_map.insert(definition.name.clone(), index);
         }
 
-        // Build interceptor chains with name takeover.
-        //
-        // Interceptors wrap a component's exports, not its imports. The
-        // component's own imports connect directly to its own node.
-        //
-        // List order is call order (outer-to-inner), reversed here to
-        // build the chain outward from the component.
-        //
-        // Given: [component.client] interceptors = ["auth", "logger"]
-        //   _client$0 (original) -> _client$1 (logger) -> client (auth, outermost)
-        //
-        // The outermost interceptor takes over the original name so that
-        // importers and public APIs see the intercepted version transparently.
-        // Internal nodes use _name$N naming (reserved, validated at config time).
-        //
-        // This pattern is reusable: future [interceptor.*] support will
-        // apply the same rename-and-replace on top of the existing chain.
-        let mut interceptor_clones = std::collections::HashSet::<NodeIndex>::new();
-
-        for definition in component_definitions {
-            if definition.interceptors.is_empty() {
-                continue;
-            }
-
-            let original_name = &definition.name;
-            let internal_name = format!("_{original_name}$0");
-
-            // Rename the original component node to its internal name.
-            let component_index = node_map.remove(original_name).unwrap();
-            if let Node::Component(ref mut def) = graph[component_index] {
-                def.name = internal_name.clone();
-            }
-            node_map.insert(internal_name, component_index);
-
-            let mut current = component_index;
-            let interceptor_count = definition.interceptors.len();
-
-            for (position, interceptor_name) in definition.interceptors.iter().rev().enumerate() {
-                let interceptor_def = component_definitions
-                    .iter()
-                    .find(|d| d.name == *interceptor_name)
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "Component '{}' references interceptor '{}', which is not defined.",
-                            definition.name,
-                            interceptor_name,
-                        )
-                    })?;
-
-                let is_outermost = position == interceptor_count - 1;
-                let synthetic_name = if is_outermost {
-                    original_name.clone()
-                } else {
-                    format!("_{original_name}${}", position + 1)
-                };
-
-                let mut cloned_def = interceptor_def.clone();
-                cloned_def.name = synthetic_name.clone();
-
-                let cloned_index = graph.add_node(Node::Component(cloned_def));
-                node_map.insert(synthetic_name, cloned_index);
-                interceptor_clones.insert(cloned_index);
-
-                graph.update_edge(current, cloned_index, Edge::Interceptor(position as i32));
-                current = cloned_index;
-            }
+        for (inner, outer, position) in interceptor_edges {
+            let inner_index = node_map.get(inner).copied().ok_or_else(|| {
+                anyhow::anyhow!("Interceptor edge source '{inner}' is not in the graph")
+            })?;
+            let outer_index = node_map.get(outer).copied().ok_or_else(|| {
+                anyhow::anyhow!("Interceptor edge target '{outer}' is not in the graph")
+            })?;
+            graph.update_edge(inner_index, outer_index, Edge::Interceptor(*position));
         }
 
-        // Add dependency edges for original component definitions.
-        // For intercepted components, the node was renamed to _name$0.
         for definition in component_definitions {
-            let lookup_name = if definition.interceptors.is_empty() {
-                definition.name.clone()
-            } else {
-                format!("_{}$0", definition.name)
-            };
-
-            let Some(importer_index) = node_map.get(&lookup_name).copied() else {
-                continue; // Template-only interceptor, not in the graph.
-            };
+            let importer_index = node_map[&definition.name];
 
             for exporter_name in &definition.imports {
                 if let Some(exporter_index) = node_map.get(exporter_name).copied() {
@@ -150,7 +62,6 @@ impl ComponentGraph {
                 }
             }
 
-            // A factory uri references the component that generates this one.
             if let Some(factory_name) = definition.uri.strip_prefix("factory:") {
                 let factory_index = node_map.get(factory_name).copied().ok_or_else(|| {
                     anyhow::anyhow!(
@@ -165,27 +76,6 @@ impl ComponentGraph {
             add_wit_edges(&mut graph, &node_map, importer_index, definition)?;
         }
 
-        // Add dependency edges for interceptor clones' own imports.
-        for clone_index in &interceptor_clones {
-            let Node::Component(def) = &graph[*clone_index] else {
-                continue;
-            };
-            let def = def.clone();
-            for exporter_name in &def.imports {
-                if let Some(exporter_index) = node_map.get(exporter_name).copied() {
-                    graph.update_edge(exporter_index, *clone_index, Edge::Dependency);
-                } else {
-                    tracing::warn!(
-                        "Interceptor '{}' imports '{}', which is not defined.",
-                        def.name,
-                        exporter_name
-                    );
-                }
-            }
-            add_wit_edges(&mut graph, &node_map, *clone_index, &def)?;
-        }
-
-        // Validate the graph for cycles
         if let Err(cycle) = petgraph::algo::toposort(&graph, None) {
             let node_name = match &graph[cycle.node_id()] {
                 Node::Component(def) => &def.name,
@@ -334,6 +224,9 @@ impl IndexMut<NodeIndex> for ComponentGraph {
 }
 
 // A component referenced in `${wit(...)}` must precede the referencing node.
+// When the referenced component was intercepted and renamed to `_<name>$0`,
+// link to `_<name>$0` directly since `${wit(...)}` does not depend on the
+// target's interceptors.
 fn add_wit_edges(
     graph: &mut DiGraph<Node, Edge>,
     node_map: &HashMap<String, NodeIndex>,
@@ -341,12 +234,17 @@ fn add_wit_edges(
     definition: &ComponentDefinition,
 ) -> Result<()> {
     for name in wit_references(&definition.config) {
-        let source_index = node_map.get(name).copied().ok_or_else(|| {
-            anyhow::anyhow!(
-                "Component '{}' has ${{wit({name})}}, but '{name}' is not a component in the graph",
-                definition.name
-            )
-        })?;
+        let base_name = format!("_{name}$0");
+        let source_index = node_map
+            .get(&base_name)
+            .or_else(|| node_map.get(name))
+            .copied()
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Component '{}' has ${{wit({name})}}, but '{name}' is not a component in the graph",
+                    definition.name
+                )
+            })?;
         graph.update_edge(source_index, user_index, Edge::Wit);
     }
     Ok(())
@@ -365,72 +263,4 @@ pub enum Edge {
     Interceptor(i32), // Position in chain (0 = innermost)
     Factory,
     Wit, // The referencing config uses the referenced component's WIT
-}
-
-/// Builder for constructing a ComponentGraph.
-pub struct GraphBuilder {
-    paths: Vec<PathBuf>,
-    loaders: Vec<Box<dyn crate::config::types::DefinitionLoader>>,
-    handlers: Vec<Box<dyn crate::config::types::ConfigHandler>>,
-    use_default_loaders: bool,
-}
-
-impl GraphBuilder {
-    fn new() -> Self {
-        Self {
-            paths: Vec::new(),
-            loaders: Vec::new(),
-            handlers: Vec::new(),
-            use_default_loaders: true,
-        }
-    }
-
-    /// Add a definition source path (.toml, .wasm, oci://, etc.).
-    pub fn from_path(mut self, path: impl Into<PathBuf>) -> Self {
-        self.paths.push(path.into());
-        self
-    }
-
-    /// Add multiple definition source paths.
-    pub fn from_paths(mut self, paths: &[PathBuf]) -> Self {
-        self.paths.extend_from_slice(paths);
-        self
-    }
-
-    /// Add a definition loader.
-    pub fn add_loader(mut self, loader: Box<dyn crate::config::types::DefinitionLoader>) -> Self {
-        self.loaders.push(loader);
-        self
-    }
-
-    /// Add a config handler.
-    pub fn add_handler(mut self, handler: Box<dyn crate::config::types::ConfigHandler>) -> Self {
-        self.handlers.push(handler);
-        self
-    }
-
-    /// Do not enable the default definition loaders (.toml and .wasm).
-    pub fn no_default_loaders(mut self) -> Self {
-        self.use_default_loaders = false;
-        self
-    }
-
-    /// Build the ComponentGraph from all loaded definitions.
-    pub fn build(self) -> Result<ComponentGraph> {
-        let mut processor = ConfigProcessor::new();
-
-        if self.use_default_loaders {
-            processor.add_loader(Box::new(TomlLoader::new()));
-            processor.add_loader(Box::new(WasmLoader::new()));
-        }
-        for loader in self.loaders {
-            processor.add_loader(loader);
-        }
-        for handler in self.handlers {
-            processor.add_handler(handler);
-        }
-
-        let (component_definitions, capability_definitions) = processor.process(&self.paths)?;
-        ComponentGraph::build(&component_definitions, &capability_definitions)
-    }
 }
