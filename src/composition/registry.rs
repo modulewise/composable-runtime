@@ -8,8 +8,7 @@ use wasmtime::component::{HasData, InstancePre, Linker};
 
 use super::composer::{Composable, config_component, is_config_store};
 use super::graph::{ComponentGraph, Edge, Node};
-use super::resolver::Resolvers;
-use super::wit::{ParsedComponent, Parser, extract_wit};
+use super::wit::ParsedComponent;
 use crate::config::processor::wit_reference;
 use crate::types::{
     CapabilityDefinition, ComponentDefinition, ComponentMetadata, ComponentState, Export, Function,
@@ -196,36 +195,36 @@ impl std::fmt::Debug for Prepared {
 }
 
 #[derive(Debug, Clone)]
-pub struct CapabilityRegistry {
-    pub capabilities: Arc<HashMap<String, Capability>>,
+pub(crate) struct CapabilityRegistry {
+    pub(crate) capabilities: Arc<HashMap<String, Capability>>,
 }
 
 /// Components registered during graph traversal. `seal` consumes it to produce
 /// the fixed [`ComponentRegistry`].
 #[derive(Debug, Clone, Default)]
-pub struct BootstrapRegistry {
+pub(crate) struct BootstrapRegistry {
     components: Arc<RwLock<HashMap<String, Arc<ComponentSpec>>>>,
 }
 
 /// Every registered component, keyed by name.
 #[derive(Debug, Clone, Default)]
-pub struct ComponentRegistry {
+pub(crate) struct ComponentRegistry {
     components: Arc<HashMap<String, Arc<ComponentSpec>>>,
 }
 
 impl CapabilityRegistry {
-    pub fn new(capabilities: HashMap<String, Capability>) -> Self {
+    pub(crate) fn new(capabilities: HashMap<String, Capability>) -> Self {
         Self {
             capabilities: Arc::new(capabilities),
         }
     }
 
-    pub fn get_capability(&self, name: &str) -> Option<&Capability> {
+    pub(crate) fn get_capability(&self, name: &str) -> Option<&Capability> {
         self.capabilities.get(name)
     }
 
     // TODO: replace hardcoded "any" with label selector evaluation
-    pub fn verify_importable(
+    pub(crate) fn verify_importable(
         &self,
         candidate: &CapabilityDefinition,
         requester: &ComponentDefinition,
@@ -243,13 +242,13 @@ impl CapabilityRegistry {
 
 impl BootstrapRegistry {
     /// Register a component spec.
-    pub fn register(&self, spec: ComponentSpec) {
+    pub(crate) fn register(&self, spec: ComponentSpec) {
         let mut components = self.components.write().unwrap();
         components.insert(spec.name.clone(), Arc::new(spec));
     }
 
     /// Record that `dependent` imports `name`.
-    pub fn add_dependent(&self, name: &str, dependent: &str) {
+    pub(crate) fn add_dependent(&self, name: &str, dependent: &str) {
         let mut components = self.components.write().unwrap();
         if let Some(spec) = components.get_mut(name) {
             Arc::make_mut(spec).dependents.push(dependent.to_string());
@@ -259,13 +258,13 @@ impl BootstrapRegistry {
     /// Any registered component, including "internal" ones with a leading `_`
     /// since those may be factories or providers of referenced WIT. The sealed
     /// `ComponentRegistry` hides internal names from listing and invocation.
-    pub fn get_component(&self, name: &str) -> Option<Arc<ComponentSpec>> {
+    pub(crate) fn get_component(&self, name: &str) -> Option<Arc<ComponentSpec>> {
         let components = self.components.read().unwrap();
         components.get(name).cloned()
     }
 
     // TODO: replace hardcoded "any" with label selector evaluation
-    pub fn get_required_import(
+    pub(crate) fn get_required_import(
         &self,
         candidate: &ComponentDefinition,
         requester: &ComponentDefinition,
@@ -289,7 +288,7 @@ impl BootstrapRegistry {
     }
 
     /// Pass the accumulated components to a fixed registry.
-    pub fn seal(self) -> ComponentRegistry {
+    pub(crate) fn seal(self) -> ComponentRegistry {
         let components = std::mem::take(&mut *self.components.write().unwrap());
         ComponentRegistry {
             components: Arc::new(components),
@@ -298,18 +297,14 @@ impl BootstrapRegistry {
 }
 
 impl ComponentRegistry {
-    pub fn empty() -> Self {
-        Self::default()
-    }
-
-    pub fn get_components(&self) -> impl Iterator<Item = &ComponentSpec> {
+    pub(crate) fn get_components(&self) -> impl Iterator<Item = &ComponentSpec> {
         self.components
             .values()
             .map(Arc::as_ref)
             .filter(|spec| !spec.name.starts_with('_'))
     }
 
-    pub fn get_component(&self, name: &str) -> Option<&ComponentSpec> {
+    pub(crate) fn get_component(&self, name: &str) -> Option<&ComponentSpec> {
         if name.starts_with('_') {
             return None;
         }
@@ -317,39 +312,22 @@ impl ComponentRegistry {
     }
 }
 
-/// Build the capability registry from the graph's capability definitions.
-pub fn build_capability_registry(
-    component_graph: &ComponentGraph,
-    factories: HashMap<&'static str, HostCapabilityFactory>,
-) -> Result<CapabilityRegistry> {
-    let mut capability_definitions = Vec::new();
-    for node in component_graph.nodes() {
-        if let Node::Capability(def) = &node.weight {
-            capability_definitions.push(def.clone());
-        }
-    }
-    let capabilities = create_capabilities(&capability_definitions, factories)?;
-    Ok(CapabilityRegistry::new(capabilities))
-}
-
 /// Components already parsed (and factories already built) during
 /// materialization, reused by [`build_components`].
-#[doc(hidden)]
 #[derive(Default)]
-pub struct PreloadedComponents {
+pub(crate) struct PreloadedComponents {
     pub(crate) parsed_by_name: HashMap<String, Arc<ParsedComponent>>,
     pub(crate) wit_by_name: HashMap<String, String>,
     pub(crate) prebuilt: HashSet<String>,
 }
 
-/// Build every component in dependency order, reusing components parsed (and
-/// factories already composed) during materialization.
-pub async fn build_components(
+/// Build every component in dependency order from already-materialized bytes
+/// and parsed metadata.
+pub(crate) fn build_components(
     component_graph: &ComponentGraph,
-    resolvers: &Resolvers,
+    preloaded: &PreloadedComponents,
     component_registry: &BootstrapRegistry,
     capability_registry: &CapabilityRegistry,
-    preloaded: &PreloadedComponents,
 ) -> Result<()> {
     let sorted_indices = component_graph.get_build_order();
 
@@ -359,18 +337,15 @@ pub async fn build_components(
                 continue;
             }
 
-            let parsed = if let Some(parsed) = preloaded.parsed_by_name.get(&definition.name) {
-                Arc::clone(parsed)
-            } else {
-                let bytes = resolvers
-                    .resolve(&definition.uri)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("Component '{}': {e}", definition.name))?;
-                Arc::new(
-                    Parser::parse_component(Arc::from(bytes))
-                        .map_err(|e| anyhow::anyhow!("Failed to parse component: {e}"))?,
-                )
-            };
+            let parsed = preloaded
+                .parsed_by_name
+                .get(&definition.name)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Component '{}' was not materialized before composition",
+                        definition.name
+                    )
+                })?;
 
             let dependencies: Vec<(&Node, &Edge)> = component_graph
                 .get_dependencies(node_index)
@@ -378,7 +353,7 @@ pub async fn build_components(
                 .collect();
 
             let component_spec = compose_parsed_component(
-                &parsed,
+                parsed,
                 definition,
                 &dependencies,
                 component_registry,
@@ -659,7 +634,7 @@ pub(crate) fn compose_parsed_component(
     // The config is a plug like the dependencies, so the component's own
     // bytes stay as resolved and identical bytes are embedded once.
     if component.imports.iter().any(is_config_store) {
-        let config = resolve_wit_references(&definition.config, component_registry, wit_by_name)
+        let config = resolve_wit_references(&definition.config, wit_by_name)
             .map_err(|e| anyhow::anyhow!("Component '{}': {e}", definition.name))?;
         let config = config_component(None, &config).map_err(|e| {
             anyhow::anyhow!(
@@ -767,47 +742,39 @@ pub(crate) fn compose_parsed_component(
 }
 
 // A copy of `config` with any `${wit(<component>)}` replaced by the referenced
-// component's WIT. Prefers the pre-decoded WIT cache from materialization,
-// falling back to decoding the registered component bytes if absent.
+// component's pre-decoded WIT from materialization.
 fn resolve_wit_references(
     config: &HashMap<String, serde_json::Value>,
-    component_registry: &BootstrapRegistry,
     wit_by_name: &HashMap<String, String>,
 ) -> Result<HashMap<String, serde_json::Value>> {
     let mut config = config.clone();
     for value in config.values_mut() {
-        resolve_wit_references_in_value(value, component_registry, wit_by_name)?;
+        resolve_wit_references_in_value(value, wit_by_name)?;
     }
     Ok(config)
 }
 
 fn resolve_wit_references_in_value(
     value: &mut serde_json::Value,
-    component_registry: &BootstrapRegistry,
     wit_by_name: &HashMap<String, String>,
 ) -> Result<()> {
     match value {
         serde_json::Value::String(s) => {
             if let Some(name) = wit_reference(s) {
-                if let Some(wit) = wit_by_name.get(name) {
-                    *s = wit.clone();
-                } else {
-                    let spec = component_registry.get_component(name).ok_or_else(|| {
-                        anyhow::anyhow!("${{wit({name})}} names a component that is not built")
-                    })?;
-                    *s = extract_wit(&spec.bytes)
-                        .map_err(|e| anyhow::anyhow!("${{wit({name})}}: {e}"))?;
-                }
+                let wit = wit_by_name.get(name).ok_or_else(|| {
+                    anyhow::anyhow!("${{wit({name})}} names a component whose WIT is not available")
+                })?;
+                *s = wit.clone();
             }
         }
         serde_json::Value::Array(items) => {
             for item in items {
-                resolve_wit_references_in_value(item, component_registry, wit_by_name)?;
+                resolve_wit_references_in_value(item, wit_by_name)?;
             }
         }
         serde_json::Value::Object(map) => {
             for item in map.values_mut() {
-                resolve_wit_references_in_value(item, component_registry, wit_by_name)?;
+                resolve_wit_references_in_value(item, wit_by_name)?;
             }
         }
         _ => {}
@@ -819,24 +786,6 @@ fn resolve_wit_references_in_value(
 mod tests {
     use super::*;
     use serde_json::json;
-
-    fn registry_with_target() -> BootstrapRegistry {
-        let bytes = wat::parse_str(
-            r#"
-            (component
-                (core module $m (func (export "call")))
-                (core instance $i (instantiate $m))
-                (func $f (canon lift (core func $i "call")))
-                (instance $target (export "call" (func $f)))
-                (export "modulewise:test/target@0.1.0" (instance $target))
-            )
-            "#,
-        )
-        .expect("valid component");
-        let registry = BootstrapRegistry::default();
-        registry.register(spec("target", bytes));
-        registry
-    }
 
     // A spec for `bytes` with no imports, exports, or dependencies.
     fn spec(name: &str, bytes: Vec<u8>) -> ComponentSpec {
@@ -866,14 +815,18 @@ mod tests {
 
     #[test]
     fn wit_references_are_replaced_at_any_depth() {
+        let wit_by_name = HashMap::from([(
+            "target".to_string(),
+            "package root:component;\nworld root { export modulewise:test/target@0.1.0; }"
+                .to_string(),
+        )]);
         let config = HashMap::from([
             ("top-level".to_string(), json!("${wit(target)}")),
             ("nested".to_string(), json!({ "inner": ["${wit(target)}"] })),
             ("no-ref".to_string(), json!("just a string")),
         ]);
 
-        let resolved = resolve_wit_references(&config, &registry_with_target(), &HashMap::new())
-            .expect("resolve");
+        let resolved = resolve_wit_references(&config, &wit_by_name).expect("resolve");
 
         let target = resolved["top-level"].as_str().expect("string");
         assert!(target.contains("modulewise:test/target@0.1.0"), "{target}");
@@ -882,10 +835,9 @@ mod tests {
     }
 
     #[test]
-    fn a_wit_reference_to_an_unbuilt_component_fails() {
+    fn a_wit_reference_to_an_unknown_component_fails() {
         let config = HashMap::from([("target".to_string(), json!("${wit(missing)}"))]);
-        let err = resolve_wit_references(&config, &registry_with_target(), &HashMap::new())
-            .expect_err("missing component");
+        let err = resolve_wit_references(&config, &HashMap::new()).expect_err("missing component");
         assert!(err.to_string().contains("missing"), "{err}");
     }
 

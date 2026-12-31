@@ -38,15 +38,23 @@ async fn component_is_built_before_a_component_that_references_it() {
     assert!(position("referencee") < position("referencer"));
 
     // The reference orders the build without composing or depending.
-    let (component_registry, _capability_registry) =
-        common::build_registries_and_assert_ok(&graph).await;
-    let referencee = component_registry
+    let runtime = Runtime::builder()
+        .from_path(toml_file.to_path_buf())
+        .build()
+        .await
+        .expect("runtime build");
+    let referencee = runtime
         .get_component("referencee")
         .expect("referencee registered");
     assert!(
-        referencee.dependents.is_empty(),
+        referencee
+            .metadata
+            .dependents
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty(),
         "{:?}",
-        referencee.dependents
+        referencee.metadata.dependents
     );
 }
 

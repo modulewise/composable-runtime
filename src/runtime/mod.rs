@@ -236,17 +236,16 @@ impl RuntimeBuilder {
             publisher,
         } = self.materialize().await?;
 
+        // Resolvers are only needed during materialization (early reads and factories).
+        drop(resolvers);
+
         build_components(
             &materialized.graph,
-            &resolvers,
+            &materialized.preloaded,
             &bootstrapper.component_registry,
             &bootstrapper.capability_registry,
-            &materialized.preloaded,
-        )
-        .await?;
+        )?;
 
-        // Resolvers are only needed for the bootstrap phase.
-        drop(resolvers);
         let bootstrapper = Arc::into_inner(bootstrapper)
             .expect("resolvers dropped, so the bootstrapper is unshared");
 
@@ -785,5 +784,370 @@ mod tests {
             err.to_string().contains("factory 'fac' failed to build"),
             "expected advice to intercept factory before invocation, got: {err:#}"
         );
+    }
+
+    // --- Relocated internal build/registry unit tests ---
+
+    use crate::composition::graph::Node;
+    use crate::composition::registry::ComponentRegistry;
+    use crate::types::{CapabilityDefinition, ComponentDefinition, FunctionParam};
+
+    fn create_wasm_file(wat_src: &str) -> tempfile::NamedTempFile {
+        let bytes = wat::parse_str(wat_src).expect("valid WAT");
+        write_temp_file(".wasm", &bytes)
+    }
+
+    fn client_wasm() -> tempfile::NamedTempFile {
+        create_wasm_file(
+            r#"
+            (component
+                (core module $m (func (export "query")))
+                (core instance $i (instantiate $m))
+                (func $f (canon lift (core func $i "query")))
+                (instance $client (export "query" (func $f)))
+                (export "modulewise:test/client@0.1.0" (instance $client))
+            )
+            "#,
+        )
+    }
+
+    fn handler_wasm() -> tempfile::NamedTempFile {
+        create_wasm_file(
+            r#"
+            (component
+                (import "modulewise:test/client@0.1.0" (instance $client
+                    (export "query" (func))
+                ))
+                (core func $query (canon lower (func $client "query")))
+                (core module $handler_module
+                    (import "" "query" (func $client_import))
+                    (func (export "handle") (call $client_import))
+                )
+                (core instance $handler_instance (instantiate $handler_module
+                    (with "" (instance (export "query" (func $query))))
+                ))
+                (func $handle_lifted (canon lift (core func $handler_instance "handle")))
+                (instance $handler (export "handle" (func $handle_lifted)))
+                (export "modulewise:test/handler@0.1.0" (instance $handler))
+            )
+            "#,
+        )
+    }
+
+    fn interceptor_wasm() -> tempfile::NamedTempFile {
+        create_wasm_file(
+            r#"
+            (component
+                (import "modulewise:test/client@0.1.0" (instance $client
+                    (export "query" (func))
+                ))
+                (core func $query (canon lower (func $client "query")))
+                (core module $interceptor_module
+                    (import "" "query" (func $client_import))
+                    (func (export "query") (call $client_import))
+                )
+                (core instance $interceptor_instance (instantiate $interceptor_module
+                    (with "" (instance (export "query" (func $query))))
+                ))
+                (func $query_lifted (canon lift (core func $interceptor_instance "query")))
+                (instance $interceptor (export "query" (func $query_lifted)))
+                (export "modulewise:test/client@0.1.0" (instance $interceptor))
+            )
+            "#,
+        )
+    }
+
+    fn configurable_wasm() -> tempfile::NamedTempFile {
+        create_wasm_file(
+            r#"
+            (component
+                (import "wasi:config/store@0.2.0-rc.1" (instance))
+            )
+            "#,
+        )
+    }
+
+    async fn build_registries(
+        paths: &[PathBuf],
+    ) -> (ComponentGraph, ComponentRegistry, CapabilityRegistry) {
+        let MaterializedRuntime {
+            materialized,
+            bootstrapper,
+            resolvers,
+            ..
+        } = Runtime::builder()
+            .from_paths(paths)
+            .materialize()
+            .await
+            .expect("materialize failed");
+        drop(resolvers);
+        build_components(
+            &materialized.graph,
+            &materialized.preloaded,
+            &bootstrapper.component_registry,
+            &bootstrapper.capability_registry,
+        )
+        .expect("build_components failed");
+        let bootstrapper = Arc::into_inner(bootstrapper).expect("bootstrapper unshared");
+        (
+            materialized.graph,
+            bootstrapper.component_registry.seal(),
+            bootstrapper.capability_registry,
+        )
+    }
+
+    fn get_component_def<'a>(graph: &'a ComponentGraph, name: &str) -> &'a ComponentDefinition {
+        let index = graph
+            .get_node_index(name)
+            .unwrap_or_else(|| panic!("Node '{name}' not found in graph"));
+        match &graph[index] {
+            Node::Component(def) => def,
+            _ => panic!("Node '{name}' is not a ComponentDefinition"),
+        }
+    }
+
+    fn get_capability_def<'a>(graph: &'a ComponentGraph, name: &str) -> &'a CapabilityDefinition {
+        let index = graph
+            .get_node_index(name)
+            .unwrap_or_else(|| panic!("Node '{name}' not found in graph"));
+        match &graph[index] {
+            Node::Capability(def) => def,
+            _ => panic!("Node '{name}' is not a CapabilityDefinition"),
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_config() {
+        let wasm = configurable_wasm();
+        let (_graph, component_registry, _capability_registry) =
+            build_registries(&[wasm.path().to_path_buf()]).await;
+
+        assert_eq!(component_registry.get_components().count(), 1);
+        let component = component_registry.get_components().next().unwrap();
+        assert_eq!(component.imports.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn config_value() {
+        let wasm = configurable_wasm();
+        let toml = format!(
+            r#"
+            [component.test-component]
+            uri = "{}"
+            config.foo = "42"
+            "#,
+            wasm.path().to_string_lossy()
+        );
+        let toml_file = write_temp_file(".toml", toml.as_bytes());
+        let (_graph, component_registry, _capability_registry) =
+            build_registries(&[toml_file.path().to_path_buf()]).await;
+
+        assert_eq!(component_registry.get_components().count(), 1);
+        let component = component_registry.get_components().next().unwrap();
+        assert_eq!(component.imports.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_direct_wasm_file() {
+        let wasm = client_wasm();
+        let (graph, component_registry, _capability_registry) =
+            build_registries(&[wasm.path().to_path_buf()]).await;
+
+        assert_eq!(graph.nodes().count(), 1);
+        let node = graph.nodes().next().unwrap();
+        if let Node::Component(def) = &node.weight {
+            assert_eq!(def.uri, wasm.path().to_string_lossy());
+            assert_eq!(def.imports.len(), 0);
+        } else {
+            panic!("Node was not a component");
+        }
+
+        assert_eq!(component_registry.get_components().count(), 1);
+        let component = component_registry.get_components().next().unwrap();
+        assert_eq!(
+            component.name,
+            wasm.path().file_stem().unwrap().to_string_lossy()
+        );
+        assert_eq!(component.imports.len(), 0);
+        let exports: Vec<_> = component.exports.iter().map(|e| e.to_string()).collect();
+        assert_eq!(exports, ["modulewise:test/client@0.1.0"]);
+        assert_eq!(component.capabilities.len(), 0);
+        assert_eq!(component.functions.len(), 1);
+        let function = component.functions.get("client.query").unwrap();
+        assert_eq!(function.params(), Vec::<FunctionParam>::new());
+        assert_eq!(function.result(), None);
+        assert_eq!(
+            function.interface_name().map(|i| i.as_str()),
+            Some("modulewise:test/client@0.1.0")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_imports_and_scope() {
+        let client = client_wasm();
+        let handler = handler_wasm();
+        let toml = format!(
+            r#"
+            [capability.infra]
+            type = "wasi:io-p2"
+            scope = "any"
+
+            [component.client]
+            uri = "{}"
+            imports = ["infra"]
+            scope = "any"
+
+            [component.handler]
+            uri = "{}"
+            imports = ["client"]
+            "#,
+            client.path().display(),
+            handler.path().display()
+        );
+        let toml_file = write_temp_file(".toml", toml.as_bytes());
+        let (graph, component_registry, capability_registry) =
+            build_registries(&[toml_file.path().to_path_buf()]).await;
+
+        let infra_def = get_capability_def(&graph, "infra");
+        assert_eq!(infra_def.kind, "wasi:io-p2");
+        assert_eq!(infra_def.scope, "any");
+
+        let client_def = get_component_def(&graph, "client");
+        assert_eq!(client_def.uri, client.path().to_string_lossy());
+        assert_eq!(client_def.imports, vec!["infra"]);
+        assert_eq!(client_def.scope, "any");
+
+        let handler_def = get_component_def(&graph, "handler");
+        assert_eq!(handler_def.uri, handler.path().to_string_lossy());
+        assert_eq!(handler_def.imports, vec!["client"]);
+        assert_eq!(handler_def.scope, "any");
+
+        assert_eq!(
+            capability_registry.get_capability("infra").unwrap().kind,
+            "wasi:io-p2"
+        );
+        assert_eq!(component_registry.get_components().count(), 2);
+
+        let handler_spec = component_registry.get_component("handler").unwrap();
+        assert_eq!(handler_spec.name, "handler");
+        assert_eq!(handler_spec.imports.len(), 0);
+        let exports: Vec<_> = handler_spec.exports.iter().map(|e| e.to_string()).collect();
+        assert_eq!(exports, ["modulewise:test/handler@0.1.0"]);
+        assert_eq!(handler_spec.capabilities, ["infra"]);
+        assert_eq!(handler_spec.functions.len(), 1);
+        let function = handler_spec.functions.get("handler.handle").unwrap();
+        assert!(function.params().is_empty());
+        assert_eq!(function.result(), None);
+        assert_eq!(
+            function.interface_name().map(|i| i.as_str()),
+            Some("modulewise:test/handler@0.1.0")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_simple_interceptor() {
+        let client = client_wasm();
+        let ic = interceptor_wasm();
+        let handler = handler_wasm();
+        let toml = format!(
+            r#"
+            [component.client]
+            uri = "{}"
+            interceptors = ["interceptor"]
+
+            [component.interceptor]
+            uri = "{}"
+
+            [component.handler]
+            uri = "{}"
+            imports = ["client"]
+            "#,
+            client.path().display(),
+            ic.path().display(),
+            handler.path().display()
+        );
+        let toml_file = write_temp_file(".toml", toml.as_bytes());
+        let (graph, component_registry, _capability_registry) =
+            build_registries(&[toml_file.path().to_path_buf()]).await;
+
+        let original_def = get_component_def(&graph, "_client$0");
+        assert_eq!(original_def.uri, client.path().to_string_lossy());
+
+        let interceptor_def = get_component_def(&graph, "client");
+        assert_eq!(interceptor_def.uri, ic.path().to_string_lossy());
+
+        let handler_def = get_component_def(&graph, "handler");
+        assert_eq!(handler_def.imports, vec!["client"]);
+
+        let handler_index = graph.get_node_index("handler").unwrap();
+        let dependencies: Vec<_> = graph.get_dependencies(handler_index).collect();
+        assert_eq!(dependencies.len(), 1);
+        let (dep_index, _) = dependencies[0];
+        let Node::Component(dep) = &graph[dep_index] else {
+            unreachable!()
+        };
+        assert_eq!(dep.name, "client");
+
+        assert_eq!(component_registry.get_components().count(), 2);
+        let handler_spec = component_registry.get_component("handler").unwrap();
+        assert_eq!(handler_spec.name, "handler");
+        assert_eq!(handler_spec.imports.len(), 0);
+        let exports: Vec<_> = handler_spec.exports.iter().map(|e| e.to_string()).collect();
+        assert_eq!(exports, ["modulewise:test/handler@0.1.0"]);
+        assert_eq!(handler_spec.capabilities.len(), 0);
+        assert_eq!(handler_spec.functions.len(), 1);
+        let function = handler_spec.functions.get("handler.handle").unwrap();
+        assert_eq!(function.params(), Vec::<FunctionParam>::new());
+        assert_eq!(function.result(), None);
+        assert_eq!(
+            function.interface_name().map(|i| i.as_str()),
+            Some("modulewise:test/handler@0.1.0")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_multiple_interceptors() {
+        let client = client_wasm();
+        let ic = interceptor_wasm();
+        let handler = handler_wasm();
+        let toml = format!(
+            r#"
+            [component.client]
+            uri = "{}"
+            interceptors = ["outer-interceptor", "inner-interceptor"]
+
+            [component.outer-interceptor]
+            uri = "{}"
+
+            [component.inner-interceptor]
+            uri = "{}"
+
+            [component.handler]
+            uri = "{}"
+            imports = ["client"]
+            "#,
+            client.path().display(),
+            ic.path().display(),
+            ic.path().display(),
+            handler.path().display()
+        );
+        let toml_file = write_temp_file(".toml", toml.as_bytes());
+        let (graph, component_registry, _capability_registry) =
+            build_registries(&[toml_file.path().to_path_buf()]).await;
+
+        let dep_name = |node_name: &str| {
+            let index = graph.get_node_index(node_name).unwrap();
+            let deps: Vec<_> = graph.get_dependencies(index).collect();
+            assert_eq!(deps.len(), 1);
+            let Node::Component(def) = &graph[deps[0].0] else {
+                unreachable!()
+            };
+            def.name.clone()
+        };
+
+        assert_eq!(dep_name("handler"), "client");
+        assert_eq!(dep_name("client"), "_client$1");
+        assert_eq!(dep_name("_client$1"), "_client$0");
+        assert_eq!(component_registry.get_components().count(), 2);
     }
 }

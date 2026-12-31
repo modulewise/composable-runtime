@@ -19,7 +19,8 @@ pub(crate) struct ParsedComponent {
 }
 
 /// Extract the WIT from a component's bytes.
-pub(crate) fn extract_wit(component_bytes: &[u8]) -> Result<String> {
+#[cfg(test)]
+fn extract_wit(component_bytes: &[u8]) -> Result<String> {
     let wit_parser::decoding::DecodedWasm::Component(resolve, world) =
         wit_parser::decoding::decode(component_bytes)?
     else {
