@@ -139,17 +139,17 @@ impl<'a> Materializer<'a> {
 
     /// Materialize component definitions and interceptors:
     /// 1. Concurrently read and parse all distinct file/OCI component URIs once.
-    /// 2. Expand matched capability interceptors.
-    /// 3. Drain a worklist matching newly typed components against `[interceptor.*]`
-    ///    (expanding ready & advice chains) and running ready `factory:` definitions.
-    /// 4. Rewrite imports targeting intercepted capabilities and construct the
+    /// 2. Drain a worklist expanding matched capability interceptors, matching
+    ///    newly typed components against `[interceptor.*]` (expanding ready &
+    ///    advice chains), and running ready `factory:` definitions.
+    /// 3. Rewrite imports targeting intercepted capabilities and construct the
     ///    final `ComponentGraph`.
     pub(crate) async fn materialize(
         mut self,
         components: Vec<ComponentDefinition>,
         capabilities: Vec<CapabilityDefinition>,
         interceptors: Vec<CompiledInterceptor>,
-        matched_capabilities: Vec<MatchedCapability>,
+        mut pending_matched_caps: Vec<MatchedCapability>,
     ) -> Result<MaterializedGraph> {
         self.init(components, &capabilities, interceptors)?;
 
@@ -164,23 +164,16 @@ impl<'a> Materializer<'a> {
             .collect();
         self.fetch_and_parse_uris(initial_uris).await?;
 
-        for name in &self.comp_order {
-            let def = &self.comp_map[name];
-            if let Some(parsed) = self.by_uri.get(&def.uri) {
-                self.by_name.insert(name.clone(), Arc::clone(parsed));
-                if let Some(wit) = &parsed.wit {
-                    self.wit_by_name.insert(name.clone(), wit.clone());
-                }
+        for i in 0..self.comp_order.len() {
+            let name = self.comp_order[i].clone();
+            let uri = &self.comp_map[&name].uri;
+            if let Some(parsed) = self.by_uri.get(uri) {
+                self.record_parsed(&name, Arc::clone(parsed));
             }
         }
 
-        // 2. Expand matched capability interceptors.
-        let mut pending_matched_caps = self
-            .expand_initial_capabilities(matched_capabilities)
-            .await?;
-
-        // 3. Worklist loop: alternate matching newly typed candidates with
-        //    running ready `factory:` definitions until fixed point.
+        // 2. Worklist loop: expand matched capabilities, match newly typed
+        //    candidates, and run ready `factory:` definitions until fixed point.
         loop {
             let mut made_progress = false;
 
@@ -200,7 +193,7 @@ impl<'a> Materializer<'a> {
             }
         }
 
-        // 4. Warn for any `[interceptor.*]` whose `target` matched nothing.
+        // 3. Warn for any `[interceptor.*]` whose `target` matched nothing.
         for ic in &self.interceptors {
             if !ic.matched {
                 tracing::warn!(
@@ -211,7 +204,7 @@ impl<'a> Materializer<'a> {
             }
         }
 
-        // 5. Rewrite intercepted-capability imports across all remaining
+        // 4. Rewrite intercepted-capability imports across all remaining
         //    components (skipping components already built during
         //    materialization, which were rewritten before being built).
         if !self.intercepted_caps.is_empty() {
@@ -227,7 +220,7 @@ impl<'a> Materializer<'a> {
             }
         }
 
-        // 6. Drop template-only interceptor components and build the final graph.
+        // 5. Drop template-only interceptor components and build the final graph.
         let final_components: Vec<ComponentDefinition> = self
             .comp_order
             .into_iter()
@@ -312,62 +305,74 @@ impl<'a> Materializer<'a> {
         Ok(())
     }
 
-    async fn expand_initial_capabilities(
-        &mut self,
-        matched_capabilities: Vec<MatchedCapability>,
-    ) -> Result<Vec<MatchedCapability>> {
-        if matched_capabilities.is_empty() {
-            return Ok(Vec::new());
+    fn record_parsed(&mut self, name: &str, parsed: Arc<ParsedComponent>) {
+        if let Some(wit) = &parsed.wit {
+            self.wit_by_name.insert(name.to_string(), wit.clone());
         }
+        self.by_name.insert(name.to_string(), parsed);
+    }
 
-        let cap_ic_uris: Vec<String> = matched_capabilities
+    fn add_components(&mut self, components: Vec<ComponentDefinition>) {
+        for comp in components {
+            let name = comp.name.clone();
+            if let Some(parsed) = self.by_uri.get(&comp.uri) {
+                self.record_parsed(&name, Arc::clone(parsed));
+            }
+            self.comp_order.push(name.clone());
+            self.comp_map.insert(name, comp);
+        }
+    }
+
+    /// Ensure all URIs referenced by `interceptor_indices` are resolved into
+    /// `by_uri` (batching non-factory fetches concurrently and invoking any
+    /// ready `factory:` URIs). Returns `(all_ready, any_factory_materialized)`.
+    async fn ensure_interceptor_uris_ready(&mut self, indices: &[usize]) -> Result<(bool, bool)> {
+        let needed_uris: Vec<String> = indices
             .iter()
-            .flat_map(|mc| mc.interceptor_indices.iter())
             .map(|&idx| self.interceptors[idx].def.uri.clone())
-            .filter(|uri| !uri.starts_with("factory:"))
+            .filter(|uri| !uri.starts_with("factory:") && !self.by_uri.contains_key(uri))
             .collect();
-        self.fetch_and_parse_uris(cap_ic_uris).await?;
+        self.fetch_and_parse_uris(needed_uris).await?;
 
-        let mut pending = Vec::new();
-        for mc in matched_capabilities {
-            if mc
-                .interceptor_indices
-                .iter()
-                .all(|&idx| self.by_uri.contains_key(&self.interceptors[idx].def.uri))
+        let mut all_ready = true;
+        let mut any_materialized = false;
+        for &idx in indices {
+            let uri = self.interceptors[idx].def.uri.clone();
+            if !self.by_uri.contains_key(&uri)
+                && let Some(factory_name) = uri.strip_prefix("factory:")
             {
-                self.apply_matched_capability(&mc)?;
-            } else {
-                // One or more matched capability interceptors use a `factory:`
-                // URI; defer until the worklist resolves those factories.
-                pending.push(mc);
+                if let Some((parsed, _)) = self.invoke_factory(&uri, factory_name, &uri).await? {
+                    self.by_uri.insert(uri, parsed);
+                    any_materialized = true;
+                } else {
+                    all_ready = false;
+                }
             }
         }
-        Ok(pending)
+        Ok((all_ready, any_materialized))
     }
 
     async fn expand_pending_capabilities(
         &mut self,
         pending: Vec<MatchedCapability>,
     ) -> Result<(Vec<MatchedCapability>, bool)> {
+        // Batch-fetch all non-factory interceptor URIs across pending capabilities once.
+        let batch_uris: Vec<String> = pending
+            .iter()
+            .flat_map(|mc| mc.interceptor_indices.iter())
+            .map(|&idx| self.interceptors[idx].def.uri.clone())
+            .filter(|uri| !uri.starts_with("factory:") && !self.by_uri.contains_key(uri))
+            .collect();
+        self.fetch_and_parse_uris(batch_uris).await?;
+
         let mut still_pending = Vec::new();
         let mut made_progress = false;
 
         for mc in pending {
-            let mut all_ready = true;
-            for &idx in &mc.interceptor_indices {
-                let uri = self.interceptors[idx].def.uri.clone();
-                if !self.by_uri.contains_key(&uri) {
-                    if let Some(factory_name) = uri.strip_prefix("factory:") {
-                        if self.try_materialize_factory_uri(&uri, factory_name).await? {
-                            made_progress = true;
-                        } else {
-                            all_ready = false;
-                        }
-                    } else {
-                        self.fetch_and_parse_uris(vec![uri]).await?;
-                    }
-                }
-            }
+            let (all_ready, any_materialized) = self
+                .ensure_interceptor_uris_ready(&mc.interceptor_indices)
+                .await?;
+            made_progress |= any_materialized;
             if all_ready {
                 self.apply_matched_capability(&mc)?;
                 made_progress = true;
@@ -422,28 +427,9 @@ impl<'a> Materializer<'a> {
                 continue;
             }
 
-            // Lazily fetch any non-factory `[interceptor.*]` URIs that matched.
-            let needed_uris: Vec<String> = matched_indices
-                .iter()
-                .map(|&idx| self.interceptors[idx].def.uri.clone())
-                .filter(|uri| !uri.starts_with("factory:") && !self.by_uri.contains_key(uri))
-                .collect();
-            if !needed_uris.is_empty() {
-                self.fetch_and_parse_uris(needed_uris).await?;
-            }
-
-            // If any matched `[interceptor.*]` has a `factory:` URI, try to
-            // materialize it; if its factory isn't ready yet, retry next pass.
-            let mut all_ic_uris_ready = true;
-            for &idx in &matched_indices {
-                let uri = self.interceptors[idx].def.uri.clone();
-                if !self.by_uri.contains_key(&uri)
-                    && let Some(factory_name) = uri.strip_prefix("factory:")
-                    && !self.try_materialize_factory_uri(&uri, factory_name).await?
-                {
-                    all_ic_uris_ready = false;
-                }
-            }
+            let (all_ic_uris_ready, any_materialized) =
+                self.ensure_interceptor_uris_ready(&matched_indices).await?;
+            made_progress |= any_materialized;
             if !all_ic_uris_ready {
                 continue;
             }
@@ -487,10 +473,9 @@ impl<'a> Materializer<'a> {
             // `<name>` and `_<name>$0` so `${wit(<name>)}` needs no waiting.
             if let Some(orig_parsed) = self.by_name.remove(&name) {
                 if let Some(wit) = &orig_parsed.wit {
-                    self.wit_by_name.insert(base_name.clone(), wit.clone());
                     self.wit_by_name.insert(name.clone(), wit.clone());
                 }
-                self.by_name.insert(base_name.clone(), orig_parsed);
+                self.record_parsed(&base_name, orig_parsed);
             }
             if let Some(depth) = self.factory_depth.get(&name).copied() {
                 self.factory_depth.insert(base_name.clone(), depth);
@@ -506,18 +491,7 @@ impl<'a> Materializer<'a> {
                     .await?;
             }
 
-            for new_comp in expansion.components {
-                let new_name = new_comp.name.clone();
-                if let Some(new_parsed) = self.by_uri.get(&new_comp.uri) {
-                    self.by_name
-                        .insert(new_name.clone(), Arc::clone(new_parsed));
-                    if let Some(wit) = &new_parsed.wit {
-                        self.wit_by_name.insert(new_name.clone(), wit.clone());
-                    }
-                }
-                self.comp_order.push(new_name.clone());
-                self.comp_map.insert(new_name, new_comp);
-            }
+            self.add_components(expansion.components);
             self.interceptor_edges.extend(expansion.edges);
             made_progress = true;
         }
@@ -546,34 +520,12 @@ impl<'a> Materializer<'a> {
                 continue;
             };
 
-            if !self.is_factory_ready(factory_name) {
-                continue;
+            let label = format!("Component '{comp_name}'");
+            if let Some((parsed, depth)) = self.invoke_factory(&uri, factory_name, &label).await? {
+                self.record_parsed(&comp_name, parsed);
+                self.factory_depth.insert(comp_name, depth);
+                made_progress = true;
             }
-
-            let depth = self.compute_factory_depth(factory_name);
-            if depth > MAX_FACTORY_DEPTH {
-                bail!(
-                    "Factory chain for component '{comp_name}' exceeds maximum depth of {MAX_FACTORY_DEPTH}"
-                );
-            }
-
-            self.build_factory_closure(factory_name)?;
-
-            let bytes = self
-                .resolvers
-                .resolve(&uri)
-                .await
-                .map_err(|e| anyhow::anyhow!("Component '{comp_name}': {e}"))?;
-            let parsed =
-                Arc::new(Parser::parse_component(Arc::from(bytes)).map_err(|e| {
-                    anyhow::anyhow!("Component '{comp_name}': failed to parse: {e}")
-                })?);
-            if let Some(wit) = &parsed.wit {
-                self.wit_by_name.insert(comp_name.clone(), wit.clone());
-            }
-            self.by_name.insert(comp_name.clone(), parsed);
-            self.factory_depth.insert(comp_name, depth);
-            made_progress = true;
         }
 
         Ok(made_progress)
@@ -603,17 +555,7 @@ impl<'a> Materializer<'a> {
             &steps_with_exports,
         )?;
 
-        for new_comp in expanded.components {
-            let new_name = new_comp.name.clone();
-            if let Some(parsed) = self.by_uri.get(&new_comp.uri) {
-                self.by_name.insert(new_name.clone(), Arc::clone(parsed));
-                if let Some(wit) = &parsed.wit {
-                    self.wit_by_name.insert(new_name.clone(), wit.clone());
-                }
-            }
-            self.comp_order.push(new_name.clone());
-            self.comp_map.insert(new_name, new_comp);
-        }
+        self.add_components(expanded.components);
         self.interceptor_edges.extend(expanded.edges);
         self.intercepted_caps
             .insert(mc.original_name.clone(), expanded.info);
@@ -657,39 +599,48 @@ impl<'a> Materializer<'a> {
         Ok(())
     }
 
-    /// Try to resolve a `factory:<name>` URI used directly on an `[interceptor.*]`.
-    /// Returns `Ok(true)` if resolved into `by_uri`, `Ok(false)` if the factory is
-    /// not yet ready.
-    async fn try_materialize_factory_uri(&mut self, uri: &str, factory_name: &str) -> Result<bool> {
-        if !self.is_factory_ready(factory_name) {
-            return Ok(false);
-        }
-        let depth = self.compute_factory_depth(factory_name);
+    /// If `factory_name`'s closure and `${wit(...)}` inputs are ready, build
+    /// the closure, invoke `uri`, and parse the resulting component. Returns
+    /// `Ok(None)` if not yet ready, or `Ok(Some((parsed, depth)))` once built.
+    async fn invoke_factory(
+        &mut self,
+        uri: &str,
+        factory_name: &str,
+        label: &str,
+    ) -> Result<Option<(Arc<ParsedComponent>, usize)>> {
+        let Some(depth) = self.ready_factory_depth(factory_name) else {
+            return Ok(None);
+        };
         if depth > MAX_FACTORY_DEPTH {
-            bail!("Factory chain for '{uri}' exceeds maximum depth of {MAX_FACTORY_DEPTH}");
+            bail!("Factory chain for {label} exceeds maximum depth of {MAX_FACTORY_DEPTH}");
         }
         self.build_factory_closure(factory_name)?;
         let bytes = self
             .resolvers
             .resolve(uri)
             .await
-            .map_err(|e| anyhow::anyhow!("Failed to resolve '{uri}': {e}"))?;
+            .map_err(|e| anyhow::anyhow!("{label}: {e}"))?;
         let parsed = Parser::parse_component(Arc::from(bytes))
-            .map_err(|e| anyhow::anyhow!("Failed to parse component '{uri}': {e}"))?;
-        self.by_uri.insert(uri.to_string(), Arc::new(parsed));
-        Ok(true)
+            .map_err(|e| anyhow::anyhow!("{label}: failed to parse: {e}"))?;
+        Ok(Some((Arc::new(parsed), depth)))
     }
 
-    /// Check whether `factory_name` and its entire runtime dependency closure are
-    /// typed, already matched for interception (so a factory is intercepted before
-    /// being invoked), and have all `${wit(...)}` targets typed.
-    fn is_factory_ready(&self, factory_name: &str) -> bool {
+    /// Check whether `factory_name` and its entire runtime dependency closure
+    /// are typed, already matched for interception (so a factory is intercepted
+    /// before being invoked), and have all `${wit(...)}` targets typed.
+    ///
+    /// Returns `Some(depth)` when ready, or `None` when still waiting.
+    fn ready_factory_depth(&self, factory_name: &str) -> Option<usize> {
+        let mut max_dep = 0usize;
         let mut visited = HashSet::new();
         let mut stack = vec![factory_name.to_string()];
 
         while let Some(name) = stack.pop() {
             if !visited.insert(name.clone()) {
                 continue;
+            }
+            if let Some(&d) = self.factory_depth.get(&name) {
+                max_dep = max_dep.max(d);
             }
             if self.cap_map.contains_key(&name) {
                 continue;
@@ -703,24 +654,22 @@ impl<'a> Materializer<'a> {
                 }
                 continue;
             }
-            let Some(comp) = self.comp_map.get(&name) else {
-                return false;
-            };
-            if !self.by_name.contains_key(&name) {
-                return false;
-            }
-            if !comp.interceptors.is_empty() {
-                return false;
+            let comp = self.comp_map.get(&name)?;
+            if !self.by_name.contains_key(&name) || !comp.interceptors.is_empty() {
+                return None;
             }
             if !is_synthetic_name(&name)
                 && !self.template_only_names.contains(&name)
                 && !self.matched_targets.contains(&name)
             {
-                return false;
+                return None;
             }
             for wit_ref in wit_references(&comp.config) {
                 if !self.wit_by_name.contains_key(wit_ref) {
-                    return false;
+                    return None;
+                }
+                if let Some(&d) = self.factory_depth.get(wit_ref) {
+                    max_dep = max_dep.max(d);
                 }
             }
             for imp in &comp.imports {
@@ -733,39 +682,7 @@ impl<'a> Materializer<'a> {
             }
         }
 
-        true
-    }
-
-    fn compute_factory_depth(&self, factory_name: &str) -> usize {
-        let mut max_dep = 0usize;
-        let mut visited = HashSet::new();
-        let mut stack = vec![factory_name.to_string()];
-
-        while let Some(name) = stack.pop() {
-            if !visited.insert(name.clone()) {
-                continue;
-            }
-            if let Some(&d) = self.factory_depth.get(&name) {
-                max_dep = max_dep.max(d);
-            }
-            if let Some(comp) = self.comp_map.get(&name) {
-                for wit_ref in wit_references(&comp.config) {
-                    if let Some(&d) = self.factory_depth.get(wit_ref) {
-                        max_dep = max_dep.max(d);
-                    }
-                }
-                for imp in &comp.imports {
-                    stack.push(imp.clone());
-                }
-                for (inner, outer, _) in &self.interceptor_edges {
-                    if outer == &name {
-                        stack.push(inner.clone());
-                    }
-                }
-            }
-        }
-
-        max_dep + 1
+        Some(max_dep + 1)
     }
 
     /// Compose and register `factory_name` and all unbuilt components in its
