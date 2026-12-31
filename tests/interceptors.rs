@@ -737,7 +737,7 @@ async fn capability_interception_wraps_matching_interface_and_bypasses_other_int
 
         [interceptor.wrap-cap-ops]
         uri = "{}"
-        target = "type=multi-calc,labels.tier=core,exports contains test:calc/ops"
+        target = "exports contains test:calc/ops"
         "#,
         both_wasm.path().display(),
         aux_only_wasm.path().display(),

@@ -557,6 +557,7 @@ impl<'a> Materializer<'a> {
 
         self.add_components(expanded.components);
         self.interceptor_edges.extend(expanded.edges);
+        self.matched_targets.insert(mc.original_name.clone());
         self.intercepted_caps
             .insert(mc.original_name.clone(), expanded.info);
         Ok(())
@@ -650,9 +651,13 @@ impl<'a> Materializer<'a> {
             if self.cap_map.contains_key(&name) {
                 continue;
             }
-            // If `name` is an intercepted capability with multiple interface
-            // groups, follow all its chain heads + base capability.
-            if let Some(ic_cap) = self.intercepted_caps.get(&name) {
+            // For a multi-group intercepted capability (where no single node
+            // took the bare capability name), follow its base capability and
+            // all chain heads. A single-group head lives in `comp_map` under
+            // the capability's name and is checked directly below.
+            if !self.comp_map.contains_key(&name)
+                && let Some(ic_cap) = self.intercepted_caps.get(&name)
+            {
                 stack.push(ic_cap.base_name.clone());
                 for chain in &ic_cap.chains {
                     stack.push(chain.head_name.clone());
@@ -777,5 +782,101 @@ impl<'a> Materializer<'a> {
         state.insert(name.to_string(), 2);
         order.push(name.to_string());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::composition::interceptor::CapabilityChain;
+    use crate::composition::wit::PackageMetadata;
+    use crate::types::default_scope;
+
+    fn dummy_parsed() -> Arc<ParsedComponent> {
+        Arc::new(ParsedComponent {
+            bytes: Arc::from([]),
+            metadata: PackageMetadata {
+                namespace: None,
+                name: None,
+            },
+            imports: Vec::new(),
+            exports: Vec::new(),
+            functions: HashMap::new(),
+            wit: None,
+        })
+    }
+
+    fn comp(name: &str, uri: &str, imports: &[&str]) -> ComponentDefinition {
+        ComponentDefinition {
+            name: name.to_string(),
+            uri: uri.to_string(),
+            scope: default_scope(),
+            imports: imports.iter().map(|s| (*s).to_string()).collect(),
+            interceptors: Vec::new(),
+            config: HashMap::new(),
+            labels: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn ready_factory_depth_checks_single_group_capability_interceptor_imports() {
+        let resolvers = Arc::new(Resolvers::new(HashMap::new()));
+        let bootstrap = BootstrapRegistry::default();
+        let cap_reg = CapabilityRegistry::new(HashMap::new());
+        let mut mat = Materializer::new(&resolvers, &bootstrap, &cap_reg, "factory.wasm");
+
+        // Capability `cap` renamed to `_cap$0`, with single-group interceptor head named `cap`
+        // that imports an unmaterialized factory-built component `factory-dep`.
+        mat.cap_map.insert(
+            "_cap$0".to_string(),
+            CapabilityDefinition {
+                name: "_cap$0".to_string(),
+                kind: "test".to_string(),
+                scope: default_scope(),
+                labels: HashMap::new(),
+                properties: HashMap::new(),
+            },
+        );
+        mat.intercepted_caps.insert(
+            "cap".to_string(),
+            InterceptedCapability {
+                original_name: "cap".to_string(),
+                base_name: "_cap$0".to_string(),
+                chains: vec![CapabilityChain {
+                    head_name: "cap".to_string(),
+                    head_exports: Vec::new(),
+                }],
+                chain_node_names: HashSet::from(["cap".to_string()]),
+            },
+        );
+        mat.interceptor_edges
+            .push(("_cap$0".to_string(), "cap".to_string(), 0));
+
+        // `cap` (interceptor head) imports `factory-dep`, which is not yet materialized.
+        mat.comp_map
+            .insert("cap".to_string(), comp("cap", "ic.wasm", &["factory-dep"]));
+        mat.by_name.insert("cap".to_string(), dummy_parsed());
+        mat.matched_targets.insert("cap".to_string());
+
+        mat.comp_map.insert(
+            "factory-dep".to_string(),
+            comp("factory-dep", "factory:other", &[]),
+        );
+
+        // `my-fac` imports intercepted capability `cap`.
+        mat.comp_map
+            .insert("my-fac".to_string(), comp("my-fac", "fac.wasm", &["cap"]));
+        mat.by_name.insert("my-fac".to_string(), dummy_parsed());
+        mat.matched_targets.insert("my-fac".to_string());
+
+        // Not ready while `factory-dep` has not been materialized yet.
+        assert_eq!(mat.ready_factory_depth("my-fac"), None);
+
+        // Once `factory-dep` is materialized and matched, `my-fac` becomes ready.
+        mat.by_name
+            .insert("factory-dep".to_string(), dummy_parsed());
+        mat.matched_targets.insert("factory-dep".to_string());
+        mat.factory_depth.insert("factory-dep".to_string(), 1);
+        assert_eq!(mat.ready_factory_depth("my-fac"), Some(2));
     }
 }

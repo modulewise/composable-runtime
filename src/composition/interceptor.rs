@@ -2,7 +2,7 @@
 //! component/capability name takeover.
 
 use anyhow::{Result, bail};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::composer::select_export;
 use crate::config::processor::wit_references;
@@ -374,24 +374,32 @@ pub(crate) fn expand_capability_chains(
         step_ifaces.push(matching);
     }
 
-    // Group steps whose matched capability interface sets overlap
-    // (transitively), preserving precedence order within each group.
-    let mut groups: Vec<(HashSet<usize>, Vec<usize>)> = Vec::new();
+    // Group steps by their exact matched capability interface set, preserving
+    // precedence order within each group. Disjoint groups become independent
+    // chains rooted at `base_name`; partially overlapping (non-equal,
+    // non-disjoint) interface sets cannot be cleanly chained or routed and are
+    // rejected with a clear error.
+    let mut groups: Vec<(BTreeSet<usize>, Vec<usize>)> = Vec::new();
     for (step_idx, ifaces) in step_ifaces.into_iter().enumerate() {
-        let mut merged_ifaces: HashSet<usize> = ifaces.into_iter().collect();
-        let mut merged_members = vec![step_idx];
-        let mut remaining = Vec::with_capacity(groups.len());
-        for (g_ifaces, g_members) in groups {
-            if !g_ifaces.is_disjoint(&merged_ifaces) {
-                merged_ifaces.extend(g_ifaces);
-                merged_members.extend(g_members);
-            } else {
-                remaining.push((g_ifaces, g_members));
-            }
+        let iface_set: BTreeSet<usize> = ifaces.into_iter().collect();
+        if let Some((_, members)) = groups
+            .iter_mut()
+            .find(|(g_ifaces, _)| *g_ifaces == iface_set)
+        {
+            members.push(step_idx);
+            continue;
         }
-        merged_members.sort_unstable();
-        remaining.push((merged_ifaces, merged_members));
-        groups = remaining;
+        if let Some((_, other_members)) = groups
+            .iter()
+            .find(|(g_ifaces, _)| !g_ifaces.is_disjoint(&iface_set))
+        {
+            let other_name = &steps_with_exports[other_members[0]].0.source_name;
+            let this_name = &steps_with_exports[step_idx].0.source_name;
+            bail!(
+                "Interceptors '{other_name}' and '{this_name}' export overlapping but different interface sets for capability '{original_name}'"
+            );
+        }
+        groups.push((iface_set, vec![step_idx]));
     }
 
     let single_group = groups.len() == 1;
@@ -774,7 +782,47 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_multi_interface_capability_interceptors_merge_into_one_group() {
+    fn partially_overlapping_capability_interceptors_are_rejected() {
+        let cap_interfaces = vec![
+            "test:cap/a@0.1.0".to_string(),
+            "test:cap/b@0.1.0".to_string(),
+        ];
+        let make_step = |name: &str| InterceptorStep {
+            source_name: name.to_string(),
+            uri: format!("{name}.wasm"),
+            imports: Vec::new(),
+            config: HashMap::new(),
+            patterns: Vec::new(),
+            is_advice: false,
+        };
+        let err = expand_capability_chains(
+            "cap",
+            "_cap$0",
+            "any",
+            &cap_interfaces,
+            &[
+                (make_step("ic-a"), vec![export_iface("test:cap/a@0.1.0")]),
+                (make_step("ic-b"), vec![export_iface("test:cap/b@0.1.0")]),
+                (
+                    make_step("ic-ab"),
+                    vec![
+                        export_iface("test:cap/a@0.1.0"),
+                        export_iface("test:cap/b@0.1.0"),
+                    ],
+                ),
+            ],
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(
+            err.contains("overlapping but different interface sets for capability 'cap'"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn disjoint_multi_interface_capability_interceptors_create_separate_chains() {
         let cap_interfaces = vec![
             "test:cap/a@0.1.0".to_string(),
             "test:cap/b@0.1.0".to_string(),
@@ -795,21 +843,19 @@ mod tests {
             &[
                 (make_step("ic-a"), vec![export_iface("test:cap/a@0.1.0")]),
                 (make_step("ic-b"), vec![export_iface("test:cap/b@0.1.0")]),
-                (
-                    make_step("ic-ab"),
-                    vec![
-                        export_iface("test:cap/a@0.1.0"),
-                        export_iface("test:cap/b@0.1.0"),
-                    ],
-                ),
             ],
         )
         .unwrap();
 
-        // All three transitively overlap, so they collapse into one chain ending at `cap`.
-        assert_eq!(expanded.info.chains.len(), 1);
-        assert_eq!(expanded.info.chains[0].head_name, "cap");
-        let uris: Vec<&str> = expanded.components.iter().map(|c| c.uri.as_str()).collect();
-        assert_eq!(uris, ["ic-a.wasm", "ic-b.wasm", "ic-ab.wasm"]);
+        assert_eq!(expanded.info.chains.len(), 2);
+        assert_eq!(expanded.info.chains[0].head_name, "_cap$g0");
+        assert_eq!(expanded.info.chains[1].head_name, "_cap$g1");
+        assert_eq!(
+            expanded.edges,
+            vec![
+                ("_cap$0".to_string(), "_cap$g0".to_string(), 0),
+                ("_cap$0".to_string(), "_cap$g1".to_string(), 0),
+            ]
+        );
     }
 }
